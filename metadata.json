@@ -1,0 +1,6 @@
+{
+  "name": "Cadence — Edge Add-on Builder",
+  "description": "Configure, preview, and package a Manifest V3 Microsoft Edge extension for paced Instagram profile discovery with customizable delays, human-like cursor simulation, safety caps, and circuit-breaker protection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

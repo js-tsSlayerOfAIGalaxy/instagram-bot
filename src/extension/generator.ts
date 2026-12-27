@@ -1,0 +1,1373 @@
+import { ExtensionConfig } from './types';
+
+export interface ExtensionFile {
+  path: string;
+  language: 'json' | 'javascript' | 'html' | 'css' | 'markdown';
+  description: string;
+  content: string;
+}
+
+function buildManifest(cfg: ExtensionConfig): string {
+  const manifest = {
+    manifest_version: 3,
+    name: 'Cadence — Instagram Discovery Helper',
+    version: '1.0.0',
+    description:
+      'Paced profile discovery for Instagram on Microsoft Edge with customizable delays, curved pointer simulation, daily caps, and action-block pause protection.',
+    permissions: ['storage', 'alarms', 'activeTab', 'scripting'],
+    host_permissions: ['https://www.instagram.com/*'],
+    background: {
+      service_worker: 'background.js',
+    },
+    action: {
+      default_popup: 'popup.html',
+      default_title: 'Cadence Discovery Helper',
+      default_icon: {
+        16: 'icons/icon16.png',
+        48: 'icons/icon48.png',
+        128: 'icons/icon128.png',
+      },
+    },
+    options_page: 'options.html',
+    icons: {
+      16: 'icons/icon16.png',
+      48: 'icons/icon48.png',
+      128: 'icons/icon128.png',
+    },
+    content_scripts: [
+      {
+        matches: ['https://www.instagram.com/*'],
+        js: ['content.js'],
+        run_at: 'document_idle',
+      },
+    ],
+    // Baked preset note for user inspection
+    short_name: cfg.dryRunByDefault ? 'Cadence (Dry-Run)' : 'Cadence',
+  };
+  return JSON.stringify(manifest, null, 2);
+}
+
+function buildBackgroundJs(cfg: ExtensionConfig): string {
+  const serializedDefaults = JSON.stringify(cfg, null, 2)
+    .split('\n')
+    .map((line, i) => (i === 0 ? line : `  ${line}`))
+    .join('\n');
+
+  return `// Cadence — Microsoft Edge Manifest V3 Service Worker
+const DEFAULT_CONFIG = ${serializedDefaults};
+
+const DEFAULT_STATS = {
+  likesThisHour: 0,
+  likesToday: 0,
+  followsThisHour: 0,
+  followsToday: 0,
+  skippedToday: 0,
+  sessionActions: 0,
+  lastHourKey: getHourKey(),
+  lastDayKey: getDayKey(),
+  cooldownUntil: 0,
+  status: 'idle', // 'idle' | 'running' | 'paused' | 'break' | 'blocked' | 'outside_hours' | 'capped'
+  statusMessage: 'Ready on instagram.com',
+  logs: [],
+};
+
+function getHourKey() {
+  const d = new Date();
+  return \`\${d.getUTCFullYear()}-\${d.getUTCMonth() + 1}-\${d.getUTCDate()}-\${d.getUTCHours()}\`;
+}
+
+function getDayKey() {
+  const d = new Date();
+  return \`\${d.getUTCFullYear()}-\${d.getUTCMonth() + 1}-\${d.getUTCDate()}\`;
+}
+
+async function ensureState() {
+  const stored = await chrome.storage.local.get(['config', 'stats', 'running', 'dryRun']);
+  const config = { ...DEFAULT_CONFIG, ...(stored.config || {}) };
+  const stats = { ...DEFAULT_STATS, ...(stored.stats || {}) };
+  const running = Boolean(stored.running);
+  const dryRun = typeof stored.dryRun === 'boolean' ? stored.dryRun : Boolean(config.dryRunByDefault);
+
+  const hourKey = getHourKey();
+  const dayKey = getDayKey();
+  if (stats.lastHourKey !== hourKey) {
+    stats.likesThisHour = 0;
+    stats.followsThisHour = 0;
+    stats.lastHourKey = hourKey;
+  }
+  if (stats.lastDayKey !== dayKey) {
+    stats.likesToday = 0;
+    stats.followsToday = 0;
+    stats.skippedToday = 0;
+    stats.lastDayKey = dayKey;
+  }
+
+  await chrome.storage.local.set({ config, stats, running, dryRun });
+  updateBadge(running, dryRun, stats);
+  return { config, stats, running, dryRun };
+}
+
+function updateBadge(running, dryRun, stats) {
+  if (stats.status === 'blocked') {
+    chrome.action.setBadgeText({ text: 'ERR' });
+    chrome.action.setBadgeBackgroundColor({ color: '#B91C1C' });
+    return;
+  }
+  if (running && stats.status === 'break') {
+    chrome.action.setBadgeText({ text: 'BRK' });
+    chrome.action.setBadgeBackgroundColor({ color: '#B45309' });
+    return;
+  }
+  if (running && dryRun) {
+    chrome.action.setBadgeText({ text: 'DRY' });
+    chrome.action.setBadgeBackgroundColor({ color: '#0F62FE' });
+    return;
+  }
+  if (running) {
+    const total = stats.likesToday + stats.followsToday;
+    chrome.action.setBadgeText({ text: String(total) });
+    chrome.action.setBadgeBackgroundColor({ color: '#15803D' });
+    return;
+  }
+  chrome.action.setBadgeText({ text: '' });
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  await ensureState();
+  chrome.alarms.create('cadence_quota_tick', { periodInMinutes: 1 });
+});
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === 'cadence_quota_tick') {
+    await ensureState();
+  }
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  (async () => {
+    const state = await ensureState();
+
+    if (message.type === 'GET_STATE') {
+      sendResponse(state);
+      return;
+    }
+
+    if (message.type === 'SET_RUNNING') {
+      const nextRunning = Boolean(message.running);
+      if (nextRunning && state.stats.cooldownUntil > Date.now()) {
+        const minsLeft = Math.ceil((state.stats.cooldownUntil - Date.now()) / 60000);
+        state.stats.status = 'blocked';
+        state.stats.statusMessage = \`Cooldown active (\${minsLeft}m remaining)\`;
+        await chrome.storage.local.set({ running: false, stats: state.stats });
+        updateBadge(false, state.dryRun, state.stats);
+        sendResponse({ ...state, running: false });
+        return;
+      }
+      state.stats.status = nextRunning ? 'running' : 'paused';
+      state.stats.statusMessage = nextRunning
+        ? state.dryRun ? 'Dry-run active — highlighting only' : 'Discovery running'
+        : 'Paused by user';
+      await chrome.storage.local.set({ running: nextRunning, stats: state.stats });
+      updateBadge(nextRunning, state.dryRun, state.stats);
+      broadcastToInstagram({ type: 'CADENCE_STATE_SYNC', running: nextRunning, dryRun: state.dryRun, config: state.config });
+      sendResponse({ ...state, running: nextRunning });
+      return;
+    }
+
+    if (message.type === 'UPDATE_CONFIG') {
+      const nextConfig = { ...state.config, ...(message.config || {}) };
+      await chrome.storage.local.set({ config: nextConfig });
+      broadcastToInstagram({ type: 'CADENCE_STATE_SYNC', running: state.running, dryRun: state.dryRun, config: nextConfig });
+      sendResponse({ ...state, config: nextConfig });
+      return;
+    }
+
+    if (message.type === 'SET_DRY_RUN') {
+      const nextDryRun = Boolean(message.dryRun);
+      await chrome.storage.local.set({ dryRun: nextDryRun });
+      updateBadge(state.running, nextDryRun, state.stats);
+      broadcastToInstagram({ type: 'CADENCE_STATE_SYNC', running: state.running, dryRun: nextDryRun, config: state.config });
+      sendResponse({ ...state, dryRun: nextDryRun });
+      return;
+    }
+
+    if (message.type === 'RECORD_EVENT') {
+      const { kind, handle, detail, dryRunEvent } = message;
+      const stats = state.stats;
+
+      if (kind === 'like' && !dryRunEvent) {
+        stats.likesThisHour += 1;
+        stats.likesToday += 1;
+        stats.sessionActions += 1;
+      } else if (kind === 'follow' && !dryRunEvent) {
+        stats.followsThisHour += 1;
+        stats.followsToday += 1;
+        stats.sessionActions += 1;
+      } else if (kind === 'skip') {
+        stats.skippedToday += 1;
+      } else if (kind === 'blocked') {
+        stats.status = 'blocked';
+        stats.statusMessage = detail || 'Action block detected — paused automatically';
+        stats.cooldownUntil = Date.now() + (state.config.pauseCooldownMinutes || 120) * 60000;
+        await chrome.storage.local.set({ running: false, stats });
+        updateBadge(false, state.dryRun, stats);
+      } else if (kind === 'status' && message.status) {
+        stats.status = message.status;
+        stats.statusMessage = detail || stats.statusMessage;
+      }
+
+      if (detail) {
+        stats.logs.unshift({
+          ts: Date.now(),
+          kind,
+          handle: handle || '',
+          detail,
+        });
+        stats.logs = stats.logs.slice(0, 60);
+      }
+
+      await chrome.storage.local.set({ stats });
+      updateBadge(kind === 'blocked' ? false : state.running, state.dryRun, stats);
+      sendResponse({ ok: true, stats });
+      return;
+    }
+
+    if (message.type === 'RESET_STATS') {
+      const reset = {
+        ...DEFAULT_STATS,
+        lastHourKey: getHourKey(),
+        lastDayKey: getDayKey(),
+        statusMessage: 'Counters cleared',
+      };
+      await chrome.storage.local.set({ stats: reset, running: false });
+      updateBadge(false, state.dryRun, reset);
+      sendResponse({ ok: true, stats: reset });
+      return;
+    }
+
+    if (message.type === 'STOP_EMERGENCY') {
+      state.stats.status = 'paused';
+      state.stats.statusMessage = 'Stopped with Escape key';
+      state.stats.logs.unshift({ ts: Date.now(), kind: 'status', handle: '', detail: 'Emergency stop triggered (Esc)' });
+      state.stats.logs = state.stats.logs.slice(0, 60);
+      await chrome.storage.local.set({ running: false, stats: state.stats });
+      updateBadge(false, state.dryRun, state.stats);
+      sendResponse({ ok: true });
+      return;
+    }
+
+    sendResponse({ ok: false, error: 'Unknown message type' });
+  })();
+  return true;
+});
+
+async function broadcastToInstagram(payload) {
+  const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
+  for (const tab of tabs) {
+    if (tab.id) {
+      chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
+    }
+  }
+}
+`;
+}
+
+function buildContentJs(): string {
+  return `// Cadence — Instagram Discovery Content Script (Microsoft Edge MV3)
+// Implements randomized delays, curved Bézier pointer movement, hover dwell,
+// variable scroll rhythm, safety caps, dry-run highlighting, and block detection.
+//
+// Important transparency note:
+// Browser-dispatched MouseEvent/PointerEvent objects always have event.isTrusted === false.
+// Curved trails and human-like pacing mimic natural browsing cadence, but cannot guarantee
+// exemption from platform automation limits or Instagram Terms of Service.
+
+(() => {
+  if (window.__CADENCE_LOADED__) return;
+  window.__CADENCE_LOADED__ = true;
+
+  let running = false;
+  let dryRun = true;
+  let config = null;
+  let loopActive = false;
+  let stopToken = 0;
+
+  let lastPointer = {
+    x: Math.round(window.innerWidth * (0.35 + Math.random() * 0.3)),
+    y: Math.round(window.innerHeight * (0.3 + Math.random() * 0.3)),
+  };
+
+  let cursorEl = null;
+  let visitedArticles = new WeakSet();
+
+  const BLOCK_PHRASES = [
+    'try again later',
+    'action blocked',
+    'we restrict certain activity',
+    'temporarily blocked',
+    'confirm it’s you',
+    "confirm it's you",
+    'suspicious activity',
+    'your account has been temporarily locked',
+  ];
+
+  // Utility helpers
+  const sleep = (ms, token) =>
+    new Promise((resolve) => {
+      const end = Date.now() + ms;
+      const tick = () => {
+        if (token !== stopToken || !running) return resolve(false);
+        const remaining = end - Date.now();
+        if (remaining <= 0) return resolve(true);
+        setTimeout(tick, Math.min(remaining, 250));
+      };
+      tick();
+    });
+
+  function sampleRange(min, max, gaussian = true) {
+    const lo = Math.min(min, max);
+    const hi = Math.max(min, max);
+    if (hi <= lo) return lo;
+    if (!gaussian) return lo + Math.random() * (hi - lo);
+    const u = (Math.random() + Math.random() + Math.random()) / 3;
+    return lo + u * (hi - lo);
+  }
+
+  function isWithinActiveWindow(cfg) {
+    if (!cfg.enableActiveWindow) return true;
+    const hour = new Date().getHours();
+    const start = cfg.activeStartHour;
+    const end = cfg.activeEndHour;
+    if (start === end) return true;
+    if (start < end) return hour >= start && hour < end;
+    return hour >= start || hour < end;
+  }
+
+  // Optional visual cursor overlay so you can inspect pointer paths on-screen
+  function ensureCursorOverlay() {
+    if (!config || !config.showCursorOverlay || !config.simulateCursor) {
+      if (cursorEl) cursorEl.style.opacity = '0';
+      return null;
+    }
+    if (!cursorEl) {
+      cursorEl = document.createElement('div');
+      cursorEl.id = 'cadence-virtual-cursor';
+      cursorEl.style.cssText = [
+        'position:fixed',
+        'left:0',
+        'top:0',
+        'width:20px',
+        'height:20px',
+        'pointer-events:none',
+        'z-index:2147483647',
+        'transform:translate(-2px,-2px)',
+        'transition:opacity 180ms ease',
+        'opacity:0',
+      ].join(';');
+      cursorEl.innerHTML =
+        '<svg width="20" height="20" viewBox="0 0 24 24" fill="none">' +
+        '<path d="M5 3L19 12L12.2 13.6L9.4 20.5L5 3Z" fill="#0F62FE" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/>' +
+        '</svg>';
+      document.documentElement.appendChild(cursorEl);
+    }
+    cursorEl.style.opacity = '0.92';
+    return cursorEl;
+  }
+
+  function showClickRipple(x, y, color = '#0F62FE') {
+    if (!config || !config.showCursorOverlay) return;
+    const ring = document.createElement('div');
+    ring.style.cssText = [
+      'position:fixed',
+      \`left:\${x - 10}px\`,
+      \`top:\${y - 10}px\`,
+      'width:20px',
+      'height:20px',
+      'border-radius:9999px',
+      \`border:2px solid \${color}\`,
+      'pointer-events:none',
+      'z-index:2147483646',
+      'transform:scale(0.6)',
+      'opacity:0.9',
+      'transition:transform 420ms cubic-bezier(0.16,1,0.3,1),opacity 420ms ease',
+    ].join(';');
+    document.documentElement.appendChild(ring);
+    requestAnimationFrame(() => {
+      ring.style.transform = 'scale(2.1)';
+      ring.style.opacity = '0';
+    });
+    setTimeout(() => ring.remove(), 460);
+  }
+
+  function cubicBezier(t, p0, p1, p2, p3) {
+    const u = 1 - t;
+    return {
+      x: u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+      y: u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y,
+    };
+  }
+
+  function dispatchPointer(el, type, x, y, extra = {}) {
+    if (!el) return;
+    const opts = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: x,
+      clientY: y,
+      screenX: x + window.screenX,
+      screenY: y + window.screenY,
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+      ...extra,
+    };
+    if (type.startsWith('pointer')) {
+      el.dispatchEvent(new PointerEvent(type, opts));
+    } else {
+      el.dispatchEvent(new MouseEvent(type, opts));
+    }
+  }
+
+  // Human-like curved Bézier pointer travel with optional overshoot + micro-correction
+  async function moveCursorTo(targetPoint, token, targetEl = null) {
+    const start = { ...lastPointer };
+    const end = { x: targetPoint.x, y: targetPoint.y };
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const intensity = config ? config.cursorCurveIntensity : 0.55;
+    const overshoot = config ? Boolean(config.cursorOvershoot) : true;
+
+    const nx = -dy / dist;
+    const ny = dx / dist;
+    const side = Math.random() > 0.5 ? 1 : -1;
+    const spread = dist * (0.14 + intensity * 0.34);
+
+    const c1 = {
+      x: start.x + dx * (0.24 + Math.random() * 0.14) + nx * spread * side * (0.65 + Math.random() * 0.5),
+      y: start.y + dy * (0.24 + Math.random() * 0.14) + ny * spread * side * (0.65 + Math.random() * 0.5),
+    };
+    const c2 = {
+      x: start.x + dx * (0.62 + Math.random() * 0.16) + nx * spread * side * (0.25 + Math.random() * 0.35),
+      y: start.y + dy * (0.62 + Math.random() * 0.16) + ny * spread * side * (0.25 + Math.random() * 0.35),
+    };
+
+    const overlay = ensureCursorOverlay();
+    const waypoints = [];
+    const stepCount = Math.min(40, Math.max(16, Math.round(dist / 16)));
+
+    if (overshoot && dist > 38) {
+      const overDist = Math.min(18, Math.max(5, dist * 0.045));
+      const over = {
+        x: end.x + (dx / dist) * overDist + nx * (Math.random() - 0.5) * 6,
+        y: end.y + (dy / dist) * overDist + ny * (Math.random() - 0.5) * 6,
+      };
+      for (let i = 0; i <= stepCount; i++) {
+        const lt = i / stepCount;
+        const et = lt < 0.5 ? 4 * lt * lt * lt : 1 - Math.pow(-2 * lt + 2, 3) / 2;
+        waypoints.push(cubicBezier(et, start, c1, c2, over));
+      }
+      for (let i = 1; i <= 6; i++) {
+        const t = i / 6;
+        const eo = 1 - Math.pow(1 - t, 2);
+        waypoints.push({ x: over.x + (end.x - over.x) * eo, y: over.y + (end.y - over.y) * eo });
+      }
+    } else {
+      for (let i = 0; i <= stepCount; i++) {
+        const lt = i / stepCount;
+        const et = lt < 0.5 ? 4 * lt * lt * lt : 1 - Math.pow(-2 * lt + 2, 3) / 2;
+        waypoints.push(cubicBezier(et, start, c1, c2, end));
+      }
+    }
+
+    const totalMs = Math.min(920, Math.max(240, dist * 0.95 + sampleRange(80, 220)));
+    const frameMs = totalMs / Math.max(1, waypoints.length);
+
+    for (const pt of waypoints) {
+      if (token !== stopToken || !running) return false;
+      const jitterX = pt.x + (Math.random() - 0.5) * 0.8;
+      const jitterY = pt.y + (Math.random() - 0.5) * 0.8;
+      if (overlay) {
+        overlay.style.left = \`\${jitterX}px\`;
+        overlay.style.top = \`\${jitterY}px\`;
+      }
+      const elUnder = document.elementFromPoint(jitterX, jitterY) || targetEl || document.body;
+      dispatchPointer(elUnder, 'pointermove', jitterX, jitterY);
+      dispatchPointer(elUnder, 'mousemove', jitterX, jitterY);
+      lastPointer = { x: jitterX, y: jitterY };
+      await sleep(frameMs * sampleRange(0.75, 1.35, false), token);
+    }
+
+    if (targetEl) {
+      dispatchPointer(targetEl, 'pointerover', end.x, end.y);
+      dispatchPointer(targetEl, 'pointerenter', end.x, end.y);
+      dispatchPointer(targetEl, 'mouseover', end.x, end.y);
+    }
+    return true;
+  }
+
+  // Gentle idle drift between actions so the pointer does not stay frozen
+  async function idleDriftDuring(totalMs, token) {
+    if (!config || !config.simulateCursor || !config.idleCursorDrift) {
+      return sleep(totalMs, token);
+    }
+    const end = Date.now() + totalMs;
+    while (Date.now() < end) {
+      if (token !== stopToken || !running) return false;
+      const remaining = end - Date.now();
+      const wait = Math.min(remaining, sampleRange(2400, 6500));
+      const ok = await sleep(wait, token);
+      if (!ok) return false;
+      if (end - Date.now() > 1400) {
+        const nextPt = {
+          x: Math.min(window.innerWidth - 40, Math.max(40, lastPointer.x + sampleRange(-110, 110))),
+          y: Math.min(window.innerHeight - 60, Math.max(80, lastPointer.y + sampleRange(-80, 80))),
+        };
+        await moveCursorTo(nextPt, token);
+      }
+    }
+    return true;
+  }
+
+  function getClickPointInElement(el) {
+    const rect = el.getBoundingClientRect();
+    if (config && config.randomClickOffset) {
+      return {
+        x: rect.left + rect.width * sampleRange(0.26, 0.74),
+        y: rect.top + rect.height * sampleRange(0.28, 0.72),
+      };
+    }
+    return {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
+  }
+
+  async function humanClick(el, token, highlightOnly = false) {
+    if (!el) return false;
+    await variableScrollIntoView(el, token);
+    const point = getClickPointInElement(el);
+
+    if (config && config.simulateCursor) {
+      const moved = await moveCursorTo(point, token, el);
+      if (!moved) return false;
+      const dwell = sampleRange(config.hoverDwellMinMs || 220, config.hoverDwellMaxMs || 680);
+      const dwelled = await sleep(dwell, token);
+      if (!dwelled) return false;
+    }
+
+    if (highlightOnly) {
+      const prevOutline = el.style.outline;
+      const prevOffset = el.style.outlineOffset;
+      el.style.outline = '2px dashed #0F62FE';
+      el.style.outlineOffset = '3px';
+      showClickRipple(point.x, point.y, '#0F62FE');
+      setTimeout(() => {
+        el.style.outline = prevOutline;
+        el.style.outlineOffset = prevOffset;
+      }, 2200);
+      return true;
+    }
+
+    dispatchPointer(el, 'pointerdown', point.x, point.y, { button: 0, buttons: 1 });
+    dispatchPointer(el, 'mousedown', point.x, point.y, { button: 0, buttons: 1 });
+    await sleep(sampleRange(55, 130), token);
+    dispatchPointer(el, 'pointerup', point.x, point.y, { button: 0, buttons: 0 });
+    dispatchPointer(el, 'mouseup', point.x, point.y, { button: 0, buttons: 0 });
+    showClickRipple(point.x, point.y, '#15803D');
+    el.click();
+    return true;
+  }
+
+  // Segmented smooth scrolling with occasional scroll-back re-read
+  async function variableScrollIntoView(el, token) {
+    const rect = el.getBoundingClientRect();
+    const targetDelta = rect.top - window.innerHeight * sampleRange(0.28, 0.48);
+
+    if (!config || !config.variableScrollRhythm) {
+      window.scrollBy({ top: targetDelta, behavior: 'smooth' });
+      return sleep(sampleRange(450, 850), token);
+    }
+
+    const steps = Math.max(2, Math.min(6, Math.ceil(Math.abs(targetDelta) / 220)));
+    let remaining = targetDelta;
+    for (let i = 0; i < steps; i++) {
+      if (token !== stopToken || !running) return false;
+      const chunk = i === steps - 1 ? remaining : remaining * sampleRange(0.28, 0.52);
+      remaining -= chunk;
+      window.scrollBy({ top: chunk, behavior: 'smooth' });
+      await sleep(sampleRange(220, 560), token);
+    }
+
+    if (Math.random() * 100 < (config.scrollBackChancePct || 0)) {
+      window.scrollBy({ top: -sampleRange(65, 160), behavior: 'smooth' });
+      await sleep(sampleRange(380, 900), token);
+      window.scrollBy({ top: sampleRange(55, 140), behavior: 'smooth' });
+      await sleep(sampleRange(280, 550), token);
+    }
+    return true;
+  }
+
+  // Action-block & challenge circuit breaker
+  function detectActionBlock() {
+    const dialogs = document.querySelectorAll('[role="dialog"], [role="alert"], main');
+    for (const node of dialogs) {
+      const text = (node.innerText || '').toLowerCase();
+      for (const phrase of BLOCK_PHRASES) {
+        if (text.includes(phrase)) {
+          return phrase;
+        }
+      }
+    }
+    return null;
+  }
+
+  function extractHandle(article) {
+    const link = article.querySelector('header a[href^="/"], a[role="link"][href^="/"]');
+    if (!link) return '';
+    const raw = (link.getAttribute('href') || '').replace(/^\//, '').split('/')[0];
+    return raw && !['p', 'reel', 'explore', 'stories'].includes(raw) ? raw.toLowerCase() : '';
+  }
+
+  function isVerified(article) {
+    if (article.querySelector('svg[aria-label="Verified"]')) return true;
+    const titles = article.querySelectorAll('svg title');
+    for (const t of titles) {
+      if ((t.textContent || '').trim().toLowerCase() === 'verified') return true;
+    }
+    return false;
+  }
+
+  function isPrivateProfile(article) {
+    const text = (article.innerText || '').toLowerCase();
+    return text.includes('this account is private');
+  }
+
+  function findLikeButton(article) {
+    if (config && config.customLikeSelector) {
+      const custom = article.querySelector(config.customLikeSelector);
+      if (custom) return custom;
+    }
+    const svgs = article.querySelectorAll('svg[aria-label="Like"], svg[aria-label="Unlike"]');
+    for (const svg of svgs) {
+      const label = svg.getAttribute('aria-label');
+      if (label === 'Unlike' && config && config.skipAlreadyInteracted) return null;
+      if (label === 'Like') {
+        return svg.closest('button, [role="button"]') || svg;
+      }
+    }
+    return null;
+  }
+
+  function findFollowButton(article) {
+    if (config && config.customFollowSelector) {
+      const custom = article.querySelector(config.customFollowSelector);
+      if (custom) return custom;
+    }
+    const buttons = article.querySelectorAll('button, [role="button"]');
+    for (const btn of buttons) {
+      const txt = (btn.textContent || '').trim().toLowerCase();
+      if (txt === 'follow') return btn;
+    }
+    return null;
+  }
+
+  async function report(kind, detail, handle = '', extra = {}) {
+    try {
+      return await chrome.runtime.sendMessage({
+        type: 'RECORD_EVENT',
+        kind,
+        handle,
+        detail,
+        dryRunEvent: dryRun,
+        ...extra,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  function isCapped(stats, kind) {
+    if (kind === 'like') {
+      return stats.likesThisHour >= config.maxLikesPerHour || stats.likesToday >= config.maxLikesPerDay;
+    }
+    if (kind === 'follow') {
+      return stats.followsThisHour >= config.maxFollowsPerHour || stats.followsToday >= config.maxFollowsPerDay;
+    }
+    return false;
+  }
+
+  async function runLoop() {
+    if (loopActive) return;
+    loopActive = true;
+    const token = ++stopToken;
+
+    while (running && token === stopToken) {
+      const state = await chrome.runtime.sendMessage({ type: 'GET_STATE' }).catch(() => null);
+      if (!state || !state.running) break;
+      config = state.config;
+      dryRun = state.dryRun;
+
+      // 1. Check circuit breaker
+      if (config.pauseOnActionBlock) {
+        const blockReason = detectActionBlock();
+        if (blockReason) {
+          running = false;
+          await report('blocked', \`Circuit breaker paused automation: "\${blockReason}"\`);
+          break;
+        }
+      }
+
+      // 2. Check active hours window
+      if (!isWithinActiveWindow(config)) {
+        await report('status', 'Outside active schedule window — waiting', '', { status: 'outside_hours' });
+        await sleep(60000, token);
+        continue;
+      }
+
+      // 3. Find next unvisited article
+      const articles = Array.from(document.querySelectorAll('article'));
+      const candidate = articles.find((a) => !visitedArticles.has(a));
+
+      if (!candidate) {
+        window.scrollBy({ top: sampleRange(420, 760), behavior: 'smooth' });
+        await sleep(sampleRange(1600, 3200), token);
+        continue;
+      }
+
+      visitedArticles.add(candidate);
+      const handle = extractHandle(candidate) || 'unknown';
+
+      // 4. Filter checks
+      if (handle && config.skipHandles.map((h) => h.toLowerCase()).includes(handle)) {
+        await report('skip', \`Skipped @\${handle} (skip list)\`, handle);
+        continue;
+      }
+      if (config.skipVerified && isVerified(candidate)) {
+        await report('skip', \`Skipped @\${handle} (verified)\`, handle);
+        continue;
+      }
+      if (config.skipPrivate && isPrivateProfile(candidate)) {
+        await report('skip', \`Skipped @\${handle} (private)\`, handle);
+        continue;
+      }
+
+      // 5. Reading / browsing dwell before deciding
+      await variableScrollIntoView(candidate, token);
+      const dwellMs = sampleRange(config.readingDwellMinSec * 1000, config.readingDwellMaxSec * 1000, config.gaussianJitter);
+      await idleDriftDuring(dwellMs, token);
+
+      // 6. Natural skip-without-action chance
+      if (Math.random() * 100 < (config.naturalSkipChancePct || 0)) {
+        await report('skip', \`Viewed @\${handle} without engaging (natural skip)\`, handle);
+        const gapMs = sampleRange(config.minDelaySec * 500, config.maxDelaySec * 650, config.gaussianJitter);
+        await idleDriftDuring(gapMs, token);
+        continue;
+      }
+
+      // 7. Execute Like / Follow according to mode and caps
+      const shouldLike = config.mode === 'like_only' || config.mode === 'like_and_follow';
+      const shouldFollow = config.mode === 'follow_only' || config.mode === 'like_and_follow';
+      let didSomething = false;
+
+      if (shouldLike && !isCapped(state.stats, 'like')) {
+        const likeBtn = findLikeButton(candidate);
+        if (likeBtn) {
+          const ok = await humanClick(likeBtn, token, dryRun);
+          if (ok) {
+            didSomething = true;
+            await report('like', dryRun ? \`Dry-run: would like @\${handle}\` : \`Liked post by @\${handle}\`, handle);
+          }
+        }
+      }
+
+      if (shouldFollow && !isCapped(state.stats, 'follow')) {
+        if (didSomething) {
+          const offsetMs = sampleRange(
+            config.likeToFollowOffsetMinSec * 1000,
+            config.likeToFollowOffsetMaxSec * 1000,
+            config.gaussianJitter
+          );
+          await idleDriftDuring(offsetMs, token);
+        }
+        const followBtn = findFollowButton(candidate);
+        if (followBtn) {
+          const ok = await humanClick(followBtn, token, dryRun);
+          if (ok) {
+            didSomething = true;
+            await report('follow', dryRun ? \`Dry-run: would follow @\${handle}\` : \`Followed @\${handle}\`, handle);
+          }
+        }
+      }
+
+      // 8. Check micro-break cadence
+      const refreshed = await chrome.runtime.sendMessage({ type: 'GET_STATE' }).catch(() => null);
+      if (
+        refreshed &&
+        config.enableMicroBreaks &&
+        refreshed.stats.sessionActions > 0 &&
+        refreshed.stats.sessionActions % config.breakEveryActions === 0 &&
+        didSomething &&
+        !dryRun
+      ) {
+        const breakMin = sampleRange(config.breakMinMinutes, config.breakMaxMinutes, config.gaussianJitter);
+        await report('status', \`Micro-break: pausing \${breakMin.toFixed(1)} min\`, '', { status: 'break' });
+        await idleDriftDuring(breakMin * 60000, token);
+        await report('status', 'Resumed after micro-break', '', { status: 'running' });
+        continue;
+      }
+
+      // 9. Randomized delay between profiles with gentle idle pointer drift
+      const delaySec = sampleRange(config.minDelaySec, config.maxDelaySec, config.gaussianJitter);
+      await idleDriftDuring(delaySec * 1000, token);
+    }
+
+    loopActive = false;
+    if (cursorEl) cursorEl.style.opacity = '0';
+  }
+
+  // Emergency Escape key stop
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && running) {
+      running = false;
+      stopToken += 1;
+      if (cursorEl) cursorEl.style.opacity = '0';
+      chrome.runtime.sendMessage({ type: 'STOP_EMERGENCY' }).catch(() => {});
+    }
+  });
+
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message.type === 'CADENCE_STATE_SYNC') {
+      config = message.config;
+      dryRun = message.dryRun;
+      const shouldRun = Boolean(message.running);
+      if (shouldRun && !running) {
+        running = true;
+        runLoop();
+      } else if (!shouldRun && running) {
+        running = false;
+        stopToken += 1;
+        if (cursorEl) cursorEl.style.opacity = '0';
+      }
+    }
+  });
+
+  // Hydrate on load
+  chrome.runtime.sendMessage({ type: 'GET_STATE' }).then((state) => {
+    if (!state) return;
+    config = state.config;
+    dryRun = state.dryRun;
+    running = state.running;
+    if (running) runLoop();
+  }).catch(() => {});
+})();
+`;
+}
+
+function buildPopupHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cadence</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">Cadence</div>
+      <a href="options.html" target="_blank" class="options-link">Options</a>
+    </header>
+
+    <section class="status-row">
+      <span id="status-label" class="status-label">Idle</span>
+      <span id="status-detail" class="status-detail">Ready on instagram.com</span>
+    </section>
+
+    <section class="controls">
+      <label class="field-label" for="mode-select">Discovery Mode</label>
+      <select id="mode-select" class="select">
+        <option value="like_and_follow">Like &amp; Follow</option>
+        <option value="like_only">Like Only</option>
+        <option value="follow_only">Follow Only</option>
+      </select>
+
+      <div class="delay-grid">
+        <div>
+          <label class="field-label" for="min-delay">Min Delay (s)</label>
+          <input id="min-delay" type="number" min="4" max="300" class="input mono" />
+        </div>
+        <div>
+          <label class="field-label" for="max-delay">Max Delay (s)</label>
+          <input id="max-delay" type="number" min="5" max="600" class="input mono" />
+        </div>
+      </div>
+
+      <label class="toggle-row">
+        <span>Dry-run mode (highlight only)</span>
+        <input id="dry-run-toggle" type="checkbox" />
+      </label>
+
+      <label class="toggle-row">
+        <span>Curved cursor &amp; hover dwell</span>
+        <input id="cursor-toggle" type="checkbox" />
+      </label>
+
+      <button id="toggle-btn" class="primary-btn">Start Discovery</button>
+    </section>
+
+    <section class="quotas">
+      <div class="quota-item">
+        <div class="quota-head">
+          <span>Likes today</span>
+          <span id="likes-count" class="mono">0 / 90</span>
+        </div>
+        <div class="bar"><div id="likes-bar" class="bar-fill"></div></div>
+      </div>
+      <div class="quota-item">
+        <div class="quota-head">
+          <span>Follows today</span>
+          <span id="follows-count" class="mono">0 / 45</span>
+        </div>
+        <div class="bar"><div id="follows-bar" class="bar-fill"></div></div>
+      </div>
+    </section>
+
+    <section class="log-section">
+      <div class="log-head">Recent Activity</div>
+      <ul id="log-list" class="log-list"></ul>
+    </section>
+
+    <footer class="footer-note">Press Esc on page to stop immediately.</footer>
+    <script src="popup.js"></script>
+  </body>
+</html>
+`;
+}
+
+function buildPopupCss(): string {
+  return `* { box-sizing: border-box; }
+body {
+  width: 336px;
+  margin: 0;
+  padding: 16px;
+  background: #F7F8FA;
+  color: #111827;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.mono { font-family: ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; }
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #E4E7EC;
+}
+.brand { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
+.options-link { color: #0F62FE; text-decoration: none; font-size: 12px; font-weight: 500; }
+.options-link:hover { text-decoration: underline; }
+.status-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 0;
+  border-bottom: 1px solid #E4E7EC;
+}
+.status-label { font-weight: 600; font-size: 12px; color: #111827; }
+.status-detail { font-size: 12px; color: #4B5563; }
+.controls { display: flex; flex-direction: column; gap: 10px; padding: 12px 0; border-bottom: 1px solid #E4E7EC; }
+.field-label { display: block; font-size: 11px; color: #4B5563; margin-bottom: 4px; font-weight: 500; }
+.select, .input {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid #D0D5DD;
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: #111827;
+  font-size: 13px;
+}
+.delay-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #374151;
+  cursor: pointer;
+}
+.primary-btn {
+  width: 100%;
+  padding: 9px 14px;
+  border: none;
+  border-radius: 6px;
+  background: #0F62FE;
+  color: #FFFFFF;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  margin-top: 2px;
+}
+.primary-btn:hover { background: #0353E9; }
+.primary-btn.stop { background: #B91C1C; }
+.primary-btn.stop:hover { background: #991B1B; }
+.quotas { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid #E4E7EC; }
+.quota-head { display: flex; justify-content: space-between; font-size: 11px; color: #4B5563; margin-bottom: 4px; }
+.bar { height: 5px; background: #E4E7EC; border-radius: 999px; overflow: hidden; }
+.bar-fill { height: 100%; background: #0F62FE; width: 0%; transition: width 200ms ease; }
+.log-section { padding: 10px 0 6px; }
+.log-head { font-size: 11px; font-weight: 600; color: #4B5563; margin-bottom: 6px; }
+.log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 112px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.log-item { font-size: 11px; color: #374151; padding: 4px 6px; background: #FFFFFF; border: 1px solid #E4E7EC; border-radius: 4px; }
+.footer-note { font-size: 11px; color: #6B7280; padding-top: 8px; border-top: 1px solid #E4E7EC; text-align: center; }
+`;
+}
+
+function buildPopupJs(): string {
+  return `const modeSelect = document.getElementById('mode-select');
+const minDelayInput = document.getElementById('min-delay');
+const maxDelayInput = document.getElementById('max-delay');
+const dryRunToggle = document.getElementById('dry-run-toggle');
+const cursorToggle = document.getElementById('cursor-toggle');
+const toggleBtn = document.getElementById('toggle-btn');
+const statusLabel = document.getElementById('status-label');
+const statusDetail = document.getElementById('status-detail');
+const likesCount = document.getElementById('likes-count');
+const likesBar = document.getElementById('likes-bar');
+const followsCount = document.getElementById('follows-count');
+const followsBar = document.getElementById('follows-bar');
+const logList = document.getElementById('log-list');
+
+let currentState = null;
+
+function render(state) {
+  currentState = state;
+  const { config, stats, running, dryRun } = state;
+
+  modeSelect.value = config.mode;
+  minDelayInput.value = config.minDelaySec;
+  maxDelayInput.value = config.maxDelaySec;
+  dryRunToggle.checked = dryRun;
+  cursorToggle.checked = Boolean(config.simulateCursor);
+
+  statusLabel.textContent = running ? (dryRun ? 'Running (Dry-Run)' : 'Running') : stats.status === 'blocked' ? 'Action Block Pause' : 'Paused';
+  statusDetail.textContent = stats.statusMessage || 'Ready on instagram.com';
+
+  toggleBtn.textContent = running ? 'Pause Discovery' : 'Start Discovery';
+  toggleBtn.className = running ? 'primary-btn stop' : 'primary-btn';
+
+  likesCount.textContent = \`\${stats.likesToday} / \${config.maxLikesPerDay}\`;
+  likesBar.style.width = \`\${Math.min(100, (stats.likesToday / Math.max(1, config.maxLikesPerDay)) * 100)}%\`;
+
+  followsCount.textContent = \`\${stats.followsToday} / \${config.maxFollowsPerDay}\`;
+  followsBar.style.width = \`\${Math.min(100, (stats.followsToday / Math.max(1, config.maxFollowsPerDay)) * 100)}%\`;
+
+  logList.innerHTML = '';
+  const entries = (stats.logs || []).slice(0, 8);
+  if (entries.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'log-item';
+    empty.textContent = 'No events recorded yet.';
+    logList.appendChild(empty);
+  } else {
+    for (const item of entries) {
+      const li = document.createElement('li');
+      li.className = 'log-item';
+      const time = new Date(item.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      li.textContent = \`\${time} · \${item.detail}\`;
+      logList.appendChild(li);
+    }
+  }
+}
+
+async function refresh() {
+  const state = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
+  if (state) render(state);
+}
+
+toggleBtn.addEventListener('click', async () => {
+  if (!currentState) return;
+  const next = await chrome.runtime.sendMessage({ type: 'SET_RUNNING', running: !currentState.running });
+  if (next) render(next);
+});
+
+modeSelect.addEventListener('change', async () => {
+  const next = await chrome.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { mode: modeSelect.value } });
+  if (next) render(next);
+});
+
+const pushDelays = async () => {
+  const minDelaySec = Math.max(4, Number(minDelayInput.value) || 20);
+  const maxDelaySec = Math.max(minDelaySec, Number(maxDelayInput.value) || 40);
+  const next = await chrome.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { minDelaySec, maxDelaySec } });
+  if (next) render(next);
+};
+minDelayInput.addEventListener('change', pushDelays);
+maxDelayInput.addEventListener('change', pushDelays);
+
+dryRunToggle.addEventListener('change', async () => {
+  const next = await chrome.runtime.sendMessage({ type: 'SET_DRY_RUN', dryRun: dryRunToggle.checked });
+  if (next) render(next);
+});
+
+cursorToggle.addEventListener('change', async () => {
+  const next = await chrome.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { simulateCursor: cursorToggle.checked } });
+  if (next) render(next);
+});
+
+refresh();
+setInterval(refresh, 1500);
+`;
+}
+
+function buildOptionsHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cadence Options</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header class="header">
+        <h1>Cadence Settings</h1>
+        <p>Fine-tune pacing, cursor simulation, skip lists, and custom selectors.</p>
+      </header>
+
+      <section class="panel">
+        <h2>Human-Like Interaction</h2>
+        <div class="grid-2">
+          <label>Hover Dwell Min (ms)<input id="hover-min" type="number" min="50" max="3000" /></label>
+          <label>Hover Dwell Max (ms)<input id="hover-max" type="number" min="50" max="4000" /></label>
+          <label>Reading Dwell Min (s)<input id="read-min" type="number" step="0.2" min="0.5" max="20" /></label>
+          <label>Reading Dwell Max (s)<input id="read-max" type="number" step="0.2" min="0.5" max="30" /></label>
+          <label>Scroll-Back Chance (%)<input id="scroll-back" type="number" min="0" max="40" /></label>
+          <label>Natural Skip Chance (%)<input id="skip-chance" type="number" min="0" max="50" /></label>
+        </div>
+        <div class="checks">
+          <label><input id="show-cursor" type="checkbox" /> Show visible virtual cursor overlay</label>
+          <label><input id="overshoot" type="checkbox" /> Enable overshoot &amp; micro-correction</label>
+          <label><input id="idle-drift" type="checkbox" /> Idle pointer drift during delays</label>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Skip List &amp; Selector Overrides</h2>
+        <label>Skip Handles (comma-separated)<textarea id="skip-handles" rows="3"></textarea></label>
+        <div class="grid-2">
+          <label>Custom Like CSS Selector<input id="custom-like" type="text" placeholder="Optional override" /></label>
+          <label>Custom Follow CSS Selector<input id="custom-follow" type="text" placeholder="Optional override" /></label>
+        </div>
+      </section>
+
+      <div class="actions">
+        <button id="save-btn" class="primary">Save Settings</button>
+        <button id="reset-btn" class="secondary">Reset Daily Counters</button>
+        <span id="saved-msg" class="saved-msg"></span>
+      </div>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>
+`;
+}
+
+function buildOptionsCss(): string {
+  return `body {
+  margin: 0;
+  background: #F7F8FA;
+  color: #111827;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+}
+.container { max-width: 720px; margin: 40px auto; padding: 0 20px; }
+.header h1 { margin: 0 0 6px; font-size: 24px; }
+.header p { margin: 0 0 24px; color: #4B5563; }
+.panel {
+  background: #FFFFFF;
+  border: 1px solid #E4E7EC;
+  border-radius: 8px;
+  padding: 20px;
+  margin-bottom: 16px;
+}
+.panel h2 { margin: 0 0 14px; font-size: 15px; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #374151; font-weight: 500; }
+input[type="number"], input[type="text"], textarea {
+  padding: 8px 10px;
+  border: 1px solid #D0D5DD;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #111827;
+}
+.checks { display: flex; flex-direction: column; gap: 8px; }
+.checks label { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; }
+.actions { display: flex; align-items: center; gap: 10px; }
+button {
+  padding: 9px 16px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.primary { background: #0F62FE; color: #FFFFFF; border: none; }
+.secondary { background: #FFFFFF; color: #374151; border: 1px solid #D0D5DD; }
+.saved-msg { font-size: 12px; color: #15803D; font-weight: 500; }
+`;
+}
+
+function buildOptionsJs(): string {
+  return `const byId = (id) => document.getElementById(id);
+
+async function load() {
+  const state = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
+  if (!state) return;
+  const c = state.config;
+  byId('hover-min').value = c.hoverDwellMinMs;
+  byId('hover-max').value = c.hoverDwellMaxMs;
+  byId('read-min').value = c.readingDwellMinSec;
+  byId('read-max').value = c.readingDwellMaxSec;
+  byId('scroll-back').value = c.scrollBackChancePct;
+  byId('skip-chance').value = c.naturalSkipChancePct;
+  byId('show-cursor').checked = Boolean(c.showCursorOverlay);
+  byId('overshoot').checked = Boolean(c.cursorOvershoot);
+  byId('idle-drift').checked = Boolean(c.idleCursorDrift);
+  byId('skip-handles').value = (c.skipHandles || []).join(', ');
+  byId('custom-like').value = c.customLikeSelector || '';
+  byId('custom-follow').value = c.customFollowSelector || '';
+}
+
+byId('save-btn').addEventListener('click', async () => {
+  const config = {
+    hoverDwellMinMs: Number(byId('hover-min').value) || 250,
+    hoverDwellMaxMs: Number(byId('hover-max').value) || 700,
+    readingDwellMinSec: Number(byId('read-min').value) || 2,
+    readingDwellMaxSec: Number(byId('read-max').value) || 5,
+    scrollBackChancePct: Number(byId('scroll-back').value) || 0,
+    naturalSkipChancePct: Number(byId('skip-chance').value) || 0,
+    showCursorOverlay: byId('show-cursor').checked,
+    cursorOvershoot: byId('overshoot').checked,
+    idleCursorDrift: byId('idle-drift').checked,
+    skipHandles: byId('skip-handles').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    customLikeSelector: byId('custom-like').value.trim(),
+    customFollowSelector: byId('custom-follow').value.trim(),
+  };
+  await chrome.runtime.sendMessage({ type: 'UPDATE_CONFIG', config });
+  byId('saved-msg').textContent = 'Settings saved';
+  setTimeout(() => { byId('saved-msg').textContent = ''; }, 2400);
+});
+
+byId('reset-btn').addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'RESET_STATS' });
+  byId('saved-msg').textContent = 'Daily counters reset';
+  setTimeout(() => { byId('saved-msg').textContent = ''; }, 2400);
+});
+
+load();
+`;
+}
+
+function buildReadme(cfg: ExtensionConfig): string {
+  return `# Cadence — Microsoft Edge Add-on (Manifest V3)
+
+Paced Instagram discovery helper built for Microsoft Edge with customizable randomized delays, curved Bézier cursor simulation, hover dwell, micro-breaks, hourly/daily safety caps, dry-run highlighting, and automatic action-block pause protection.
+
+## Baked Default Settings
+- Mode: \`${cfg.mode}\`
+- Delay range: \`${cfg.minDelaySec}s – ${cfg.maxDelaySec}s\` (${cfg.gaussianJitter ? 'bell-weighted jitter' : 'uniform jitter'})
+- Daily caps: \`${cfg.maxLikesPerDay} likes/day\`, \`${cfg.maxFollowsPerDay} follows/day\`
+- Curved cursor simulation: \`${cfg.simulateCursor ? 'Enabled' : 'Disabled'}\` (overshoot: \`${cfg.cursorOvershoot ? 'On' : 'Off'}\`, overlay: \`${cfg.showCursorOverlay ? 'Visible' : 'Hidden'}\`)
+- Dry-run by default: \`${cfg.dryRunByDefault ? 'Yes' : 'No'}\`
+
+## Install in Microsoft Edge
+1. Unzip this folder to a permanent location on your computer.
+2. Open Microsoft Edge and navigate to \`edge://extensions\`.
+3. Enable **Developer mode** in the left sidebar.
+4. Click **Load unpacked** and select the unzipped folder containing \`manifest.json\`.
+5. Pin **Cadence** to the toolbar, open \`https://www.instagram.com\`, and keep **Dry-run mode** enabled for your first test run.
+6. Press \`Esc\` on the page at any time to stop automation immediately.
+
+## Account Safety & Platform Notice
+- Automated liking and following may violate Instagram's Terms of Service and can result in temporary action blocks or account restrictions, even with conservative delays.
+- Dispatched browser \`PointerEvent\` and \`MouseEvent\` objects always have \`event.isTrusted === false\`; curved cursor movement and natural pacing improve ergonomics and reduce bursty behavior, but do not guarantee invisibility or immunity from rate limits.
+- Start with conservative caps and monitor your account actively.
+`;
+}
+
+export function generateExtensionFiles(cfg: ExtensionConfig): ExtensionFile[] {
+  return [
+    {
+      path: 'manifest.json',
+      language: 'json',
+      description: 'Manifest V3 declaration for Microsoft Edge permissions, service worker, popup, and content script.',
+      content: buildManifest(cfg),
+    },
+    {
+      path: 'background.js',
+      language: 'javascript',
+      description: 'Service worker managing quota alarms, badge state, emergency stop, and cooldown latching.',
+      content: buildBackgroundJs(cfg),
+    },
+    {
+      path: 'content.js',
+      language: 'javascript',
+      description: 'Page interaction engine with Bézier cursor paths, hover dwell, variable scroll, dry-run highlight, and circuit breaker.',
+      content: buildContentJs(),
+    },
+    {
+      path: 'popup.html',
+      language: 'html',
+      description: 'Compact toolbar popup markup.',
+      content: buildPopupHtml(),
+    },
+    {
+      path: 'popup.css',
+      language: 'css',
+      description: 'Toolbar popup styling matching the Cadence light theme.',
+      content: buildPopupCss(),
+    },
+    {
+      path: 'popup.js',
+      language: 'javascript',
+      description: 'Popup state sync, delay edits, Dry-Run toggle, and recent activity feed.',
+      content: buildPopupJs(),
+    },
+    {
+      path: 'options.html',
+      language: 'html',
+      description: 'Full settings page for human-like interaction timing, skip lists, and CSS selector overrides.',
+      content: buildOptionsHtml(),
+    },
+    {
+      path: 'options.css',
+      language: 'css',
+      description: 'Options page styling.',
+      content: buildOptionsCss(),
+    },
+    {
+      path: 'options.js',
+      language: 'javascript',
+      description: 'Options persistence and daily counter reset.',
+      content: buildOptionsJs(),
+    },
+    {
+      path: 'README.md',
+      language: 'markdown',
+      description: 'Edge sideloading steps, baked defaults summary, and Terms of Service notice.',
+      content: buildReadme(cfg),
+    },
+  ];
+}
