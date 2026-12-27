@@ -136,7 +136,14 @@ function loadOfflineSession(): PersistedOfflineSession {
       skippedCount: Number(parsed.skippedCount) || 0,
       likedHandles: Array.isArray(parsed.likedHandles) ? parsed.likedHandles : [],
       followedHandles: Array.isArray(parsed.followedHandles) ? parsed.followedHandles : [],
-      logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 30) : [],
+      logs: Array.isArray(parsed.logs)
+        ? parsed.logs.slice(0, 30).map((entry, idx) => ({
+            id: idx + 1,
+            time: typeof entry?.time === 'string' ? entry.time : '',
+            kind: entry?.kind ?? 'info',
+            text: typeof entry?.text === 'string' ? entry.text : '',
+          }))
+        : [],
     };
   } catch {
     return EMPTY_SESSION;
@@ -172,7 +179,8 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
 
   // Build visible discovery posts from imported custom handles (if any) or sample editorial posts
   const posts = useMemo<MockPost[]>(() => {
-    const customPosts: MockPost[] = profile.customQueueHandles.slice(0, 12).map((h, i) => ({
+    const uniqueHandles = Array.from(new Set(profile.customQueueHandles)).slice(0, 12);
+    const customPosts: MockPost[] = uniqueHandles.map((h, i) => ({
       id: `custom_${h}`,
       handle: h,
       location: 'Imported offline queue',
@@ -228,8 +236,10 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
   const nextIndexRef = useRef(0);
 
   const pushLog = useCallback((kind: SimLog['kind'], text: string) => {
-    logIdRef.current += 1;
-    setLogs((prev) => [{ id: logIdRef.current, time: nowTime(), kind, text }, ...prev].slice(0, 30));
+    const id = logIdRef.current + 1;
+    logIdRef.current = id;
+    const time = nowTime();
+    setLogs((prev) => [{ id, time, kind, text }, ...prev].slice(0, 30));
   }, []);
 
   const sleepCancellable = useCallback((ms: number, token: number) => {
