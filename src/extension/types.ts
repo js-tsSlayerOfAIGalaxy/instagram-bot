@@ -40,6 +40,13 @@ export const BROWSER_META: Record<
   },
 };
 
+export interface DownloadCounts {
+  total: number;
+  edge: number;
+  chrome: number;
+  firefox: number;
+}
+
 export interface ExtensionConfig {
   preset: PresetId;
   mode: ActionMode;

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Play, RefreshCw, X } from 'lucide-react';
 import {
   ActionMode,
+  DownloadCounts,
   ExtensionConfig,
   PRESET_CONFIGS,
   PRESET_META,
@@ -14,8 +15,10 @@ import {
 
 interface ConfigureViewProps {
   config: ExtensionConfig;
+  downloadCounts: DownloadCounts;
   onChange: (patch: Partial<ExtensionConfig>) => void;
   onJumpToSimulator: () => void;
+  onJumpToGuide: () => void;
 }
 
 function ToggleRow({
@@ -261,7 +264,13 @@ function CursorPathPreview({ config }: { config: ExtensionConfig }) {
   );
 }
 
-export function ConfigureView({ config, onChange, onJumpToSimulator }: ConfigureViewProps) {
+export function ConfigureView({
+  config,
+  downloadCounts,
+  onChange,
+  onJumpToSimulator,
+  onJumpToGuide,
+}: ConfigureViewProps) {
   const [sampleSeed, setSampleSeed] = useState(0);
   const [newHandle, setNewHandle] = useState('');
 
@@ -317,25 +326,51 @@ export function ConfigureView({ config, onChange, onJumpToSimulator }: Configure
 
   return (
     <div className="space-y-6">
-      {/* Intro row */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+      {/* Hero with title, explanation, and live download counter */}
+      <section className="bg-white border border-[#E4E7EC] rounded-xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="max-w-2xl">
-          <h1 className="text-[28px] leading-tight font-semibold tracking-tight text-[#111827] text-balance">
-            Configure your Edge extension pacing and human-like behavior
+          <h1 className="text-[clamp(1.65rem,3vw,2.2rem)] leading-[1.16] font-semibold tracking-tight text-[#111827] text-balance">
+            Paced Instagram discovery built for Edge, Chrome, and Firefox
           </h1>
-          <p className="text-[14.5px] text-[#4B5563] mt-2 leading-relaxed">
-            Adjust delays, curved pointer trails, hover dwell, safety caps, and filters. Changes preview live in the
-            simulator and bake straight into your downloadable Manifest V3 package.
+          <p className="text-[15px] text-[#4B5563] mt-3 leading-relaxed max-w-[62ch]">
+            Configure randomized delays, daily safety caps, auto-scrolling, and curved human-like cursor trails to
+            browse profiles more naturally. Preview every rule offline in the simulator, then download a ready-to-load
+            Manifest V3 extension straight from the top bar.
           </p>
+          <div className="flex flex-wrap items-center gap-3 mt-5">
+            <button
+              type="button"
+              onClick={onJumpToSimulator}
+              className="inline-flex items-center justify-center px-4 py-2 text-sm font-medium text-[#111827] bg-white border border-[#D0D5DD] rounded-lg hover:bg-[#F9FAFB] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Preview in Simulator
+            </button>
+            <button
+              type="button"
+              onClick={onJumpToGuide}
+              className="text-sm font-medium text-[#0F62FE] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer px-1"
+            >
+              Read Install Guide
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={onJumpToSimulator}
-          className="inline-flex items-center justify-center px-4 py-2 text-sm font-medium text-[#111827] bg-white border border-[#D0D5DD] rounded-lg hover:bg-[#F9FAFB] transition-colors whitespace-nowrap shrink-0 self-start lg:self-auto"
-        >
-          Preview in Simulator
-        </button>
-      </div>
+
+        {/* Download Counter */}
+        <div className="lg:border-l lg:border-[#ECEEF2] lg:pl-8 pt-5 lg:pt-0 border-t lg:border-t-0 border-[#ECEEF2] shrink-0 lg:min-w-[230px]">
+          <div className="text-xs font-medium text-[#6B7280]">Package Downloads</div>
+          <div className="text-[36px] leading-none font-semibold text-[#111827] font-mono tabular-nums mt-2">
+            {downloadCounts.total}
+          </div>
+          <div className="flex items-center gap-2 text-xs text-[#6B7280] font-mono tabular-nums mt-3">
+            <span>Edge {downloadCounts.edge}</span>
+            <span aria-hidden="true">·</span>
+            <span>Chrome {downloadCounts.chrome}</span>
+            <span aria-hidden="true">·</span>
+            <span>Firefox {downloadCounts.firefox}</span>
+          </div>
+          <div className="text-[11.5px] text-[#6B7280] mt-1">Saved locally in this browser</div>
+        </div>
+      </section>
 
       {/* 4-column unboxed KPI summary strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-[#E4E7EC] rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-[#E4E7EC]">

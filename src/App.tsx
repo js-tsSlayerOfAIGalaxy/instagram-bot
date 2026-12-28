@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Check, Download } from 'lucide-react';
-import { BROWSER_META, DEFAULT_CONFIG, ExtensionConfig, TargetBrowser } from './extension/types';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, Download } from 'lucide-react';
+import {
+  BROWSER_META,
+  DEFAULT_CONFIG,
+  DownloadCounts,
+  ExtensionConfig,
+  TargetBrowser,
+} from './extension/types';
 import { downloadExtensionZip } from './extension/packZip';
 import { ConfigureView } from './components/ConfigureView';
 import { SimulatorView } from './components/SimulatorView';
@@ -11,6 +17,9 @@ type TabId = 'configure' | 'simulator' | 'code' | 'guide';
 
 const STORAGE_KEY = 'cadence_edge_config_v1';
 const BROWSER_STORAGE_KEY = 'cadence_target_browser_v1';
+const DOWNLOAD_COUNTS_KEY = 'cadence_download_counts_v1';
+
+const EMPTY_COUNTS: DownloadCounts = { total: 0, edge: 0, chrome: 0, firefox: 0 };
 
 const NAV_ITEMS: { id: TabId; label: string }[] = [
   { id: 'configure', label: 'Configure' },
@@ -18,6 +27,8 @@ const NAV_ITEMS: { id: TabId; label: string }[] = [
   { id: 'code', label: 'Extension Code' },
   { id: 'guide', label: 'Install Guide' },
 ];
+
+const BROWSER_ORDER: TargetBrowser[] = ['edge', 'chrome', 'firefox'];
 
 function loadInitialConfig(): ExtensionConfig {
   try {
@@ -40,13 +51,49 @@ function loadInitialBrowser(): TargetBrowser {
   }
 }
 
+function loadInitialCounts(): DownloadCounts {
+  try {
+    const raw = localStorage.getItem(DOWNLOAD_COUNTS_KEY);
+    if (!raw) return EMPTY_COUNTS;
+    const parsed = JSON.parse(raw) as Partial<DownloadCounts>;
+    const edge = Math.max(0, Number(parsed.edge) || 0);
+    const chrome = Math.max(0, Number(parsed.chrome) || 0);
+    const firefox = Math.max(0, Number(parsed.firefox) || 0);
+    const total = Math.max(edge + chrome + firefox, Number(parsed.total) || 0);
+    return { total, edge, chrome, firefox };
+  } catch {
+    return EMPTY_COUNTS;
+  }
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('configure');
   const [config, setConfig] = useState<ExtensionConfig>(loadInitialConfig);
   const [targetBrowser, setTargetBrowser] = useState<TargetBrowser>(loadInitialBrowser);
+  const [downloadCounts, setDownloadCounts] = useState<DownloadCounts>(loadInitialCounts);
   const [downloading, setDownloading] = useState(false);
-  const [downloadedOnce, setDownloadedOnce] = useState(false);
+  const [downloadedBrowser, setDownloadedBrowser] = useState<TargetBrowser | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const downloadMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!downloadMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(e.target as Node)) {
+        setDownloadMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDownloadMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [downloadMenuOpen]);
 
   useEffect(() => {
     try {
@@ -64,6 +111,14 @@ export default function App() {
     }
   }, [targetBrowser]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(DOWNLOAD_COUNTS_KEY, JSON.stringify(downloadCounts));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [downloadCounts]);
+
   const handlePatchConfig = useCallback((patch: Partial<ExtensionConfig>) => {
     setConfig((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -71,12 +126,19 @@ export default function App() {
   const handleDownloadZip = useCallback(
     async (explicitTarget?: TargetBrowser) => {
       const target = explicitTarget ?? targetBrowser;
+      setTargetBrowser(target);
+      setDownloadMenuOpen(false);
       setDownloading(true);
       setDownloadError(null);
       try {
         await downloadExtensionZip(config, target);
-        setDownloadedOnce(true);
-        setTimeout(() => setDownloadedOnce(false), 2600);
+        setDownloadCounts((prev) => ({
+          ...prev,
+          total: prev.total + 1,
+          [target]: prev[target] + 1,
+        }));
+        setDownloadedBrowser(target);
+        setTimeout(() => setDownloadedBrowser(null), 2600);
       } catch (err) {
         setDownloadError(err instanceof Error ? err.message : 'Failed to build extension archive.');
       } finally {
@@ -122,26 +184,66 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action */}
-          <div className="shrink-0">
+          {/* Zone 3: 1 primary action (dropdown for all 3 browsers) */}
+          <div ref={downloadMenuRef} className="relative shrink-0">
             <button
               type="button"
-              onClick={() => handleDownloadZip()}
+              onClick={() => setDownloadMenuOpen((open) => !open)}
               disabled={downloading}
+              aria-haspopup="menu"
+              aria-expanded={downloadMenuOpen}
               className="inline-flex items-center gap-2 px-4 py-2 text-[13px] font-semibold text-white bg-[#0F62FE] rounded-lg hover:bg-[#0353E9] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {downloadedOnce ? (
+              {downloadedBrowser ? (
                 <>
                   <Check className="w-4 h-4" />
-                  Downloaded
+                  Saved ({BROWSER_META[downloadedBrowser].shortLabel})
                 </>
               ) : (
                 <>
                   <Download className="w-4 h-4" />
-                  {downloading ? 'Packaging…' : `Download (${BROWSER_META[targetBrowser].shortLabel})`}
+                  {downloading ? 'Packaging…' : 'Download .zip'}
                 </>
               )}
+              <ChevronDown
+                className={`w-3.5 h-3.5 opacity-90 transition-transform duration-150 ${
+                  downloadMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
             </button>
+
+            {downloadMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-2 w-64 bg-white border border-[#E4E7EC] rounded-lg shadow-lg py-1.5 z-50"
+              >
+                <div className="px-3 py-1.5 text-[11px] font-medium text-[#6B7280] border-b border-[#ECEEF2]">
+                  Choose browser package
+                </div>
+                {BROWSER_ORDER.map((b) => {
+                  const meta = BROWSER_META[b];
+                  const isActive = targetBrowser === b;
+                  return (
+                    <button
+                      key={b}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleDownloadZip(b)}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 text-left hover:bg-[#F7F8FA] transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-[#111827] flex items-center gap-1.5">
+                          <span>{meta.label}</span>
+                          {isActive && <Check className="w-3.5 h-3.5 text-[#0F62FE] shrink-0" />}
+                        </div>
+                        <div className="text-[11px] text-[#6B7280] font-mono truncate">{meta.engine}</div>
+                      </div>
+                      <Download className="w-3.5 h-3.5 text-[#6B7280] shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
@@ -176,8 +278,10 @@ export default function App() {
         {activeTab === 'configure' && (
           <ConfigureView
             config={config}
+            downloadCounts={downloadCounts}
             onChange={handlePatchConfig}
             onJumpToSimulator={() => setActiveTab('simulator')}
+            onJumpToGuide={() => setActiveTab('guide')}
           />
         )}
         {activeTab === 'simulator' && (
