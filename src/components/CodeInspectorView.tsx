@@ -1,15 +1,26 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, FileCode2 } from 'lucide-react';
-import { ExtensionConfig } from '../extension/types';
+import { BROWSER_META, ExtensionConfig, TargetBrowser } from '../extension/types';
 import { ExtensionFile, generateExtensionFiles } from '../extension/generator';
 
 interface CodeInspectorViewProps {
   config: ExtensionConfig;
+  targetBrowser: TargetBrowser;
+  onChangeBrowser: (target: TargetBrowser) => void;
 }
 
-export function CodeInspectorView({ config }: CodeInspectorViewProps) {
-  const files = useMemo(() => generateExtensionFiles(config), [config]);
-  const [selectedPath, setSelectedPath] = useState<string>('content.js');
+const BROWSERS: TargetBrowser[] = ['edge', 'chrome', 'firefox'];
+
+export function CodeInspectorView({
+  config,
+  targetBrowser,
+  onChangeBrowser,
+}: CodeInspectorViewProps) {
+  const files = useMemo(
+    () => generateExtensionFiles(config, targetBrowser),
+    [config, targetBrowser]
+  );
+  const [selectedPath, setSelectedPath] = useState<string>('manifest.json');
   const [copied, setCopied] = useState(false);
 
   const activeFile: ExtensionFile =
@@ -38,24 +49,45 @@ export function CodeInspectorView({ config }: CodeInspectorViewProps) {
   };
 
   const lines = useMemo(() => activeFile.content.split('\n'), [activeFile.content]);
+  const meta = BROWSER_META[targetBrowser];
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-[28px] leading-tight font-semibold tracking-tight text-[#111827]">
-          Manifest V3 Extension Source
-        </h1>
-        <p className="text-[14.5px] text-[#4B5563] mt-1.5">
-          Every configuration change updates the generated defaults in real time. Download the complete bundle from the
-          top bar to load directly into Microsoft Edge.
-        </p>
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[28px] leading-tight font-semibold tracking-tight text-[#111827]">
+            Manifest V3 Extension Source
+          </h1>
+          <p className="text-[14.5px] text-[#4B5563] mt-1.5">
+            Previewing the <span className="font-medium text-[#111827]">{meta.label}</span> ({meta.engine}) build.
+            Switch targets to compare <code className="text-[#111827]">manifest.json</code> and background script
+            adaptations.
+          </p>
+        </div>
+
+        <div className="flex items-center p-1 bg-[#ECEEF2] rounded-lg shrink-0 self-start md:self-auto">
+          {BROWSERS.map((b) => (
+            <button
+              key={b}
+              type="button"
+              onClick={() => onChangeBrowser(b)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                targetBrowser === b
+                  ? 'bg-white text-[#111827] shadow-sm'
+                  : 'text-[#4B5563] hover:text-[#111827]'
+              }`}
+            >
+              {BROWSER_META[b].shortLabel}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 bg-white border border-[#E4E7EC] rounded-xl overflow-hidden min-h-[560px]">
         {/* File List Sidebar */}
         <aside className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-[#E4E7EC] bg-[#FAFBFD]">
           <div className="px-4 py-3 text-xs font-semibold text-[#4B5563] border-b border-[#E4E7EC]">
-            Extension Package ({files.length} files + 3 icons)
+            {meta.shortLabel} Package ({files.length} files + 3 icons)
           </div>
           <nav className="p-2 space-y-0.5">
             {files.map((file) => {

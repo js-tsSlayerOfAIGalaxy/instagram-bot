@@ -1,11 +1,11 @@
 import JSZip from 'jszip';
-import { ExtensionConfig } from './types';
+import { BROWSER_META, ExtensionConfig, TargetBrowser } from './types';
 import { generateExtensionFiles } from './generator';
 
 /**
  * Generates crisp cobalt-and-white Cadence PNG icons on an offscreen canvas
- * so the downloaded Manifest V3 extension loads cleanly into edge://extensions
- * with zero missing icon warnings.
+ * so the downloaded Manifest V3 extension loads cleanly into Edge, Chrome,
+ * and Firefox with zero missing icon warnings.
  */
 async function renderIconPng(size: number): Promise<Blob> {
   const canvas = document.createElement('canvas');
@@ -29,7 +29,6 @@ async function renderIconPng(size: number): Promise<Blob> {
   ctx.closePath();
   ctx.fill();
 
-  // Simple stylized cadence wave / pulse-free arc + pointer dot
   ctx.strokeStyle = '#FFFFFF';
   ctx.lineWidth = Math.max(1.5, size * 0.09);
   ctx.lineCap = 'round';
@@ -58,12 +57,16 @@ async function renderIconPng(size: number): Promise<Blob> {
   });
 }
 
-export async function downloadExtensionZip(cfg: ExtensionConfig): Promise<void> {
+export async function downloadExtensionZip(
+  cfg: ExtensionConfig,
+  target: TargetBrowser = 'edge'
+): Promise<void> {
+  const meta = BROWSER_META[target];
   const zip = new JSZip();
-  const root = zip.folder('cadence-edge-extension');
+  const root = zip.folder(meta.folderName);
   if (!root) throw new Error('Could not initialize zip archive');
 
-  const files = generateExtensionFiles(cfg);
+  const files = generateExtensionFiles(cfg, target);
   for (const file of files) {
     root.file(file.path, file.content);
   }
@@ -84,7 +87,7 @@ export async function downloadExtensionZip(cfg: ExtensionConfig): Promise<void> 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'cadence-edge-extension.zip';
+  a.download = meta.zipName;
   document.body.appendChild(a);
   a.click();
   a.remove();

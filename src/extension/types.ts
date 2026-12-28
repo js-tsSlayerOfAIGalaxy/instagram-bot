@@ -1,6 +1,44 @@
 export type ActionMode = 'like_and_follow' | 'like_only' | 'follow_only';
 export type PresetId = 'conservative' | 'balanced' | 'discovery' | 'custom';
 export type RiskTier = 'Low' | 'Moderate' | 'High';
+export type TargetBrowser = 'edge' | 'chrome' | 'firefox';
+
+export const BROWSER_META: Record<
+  TargetBrowser,
+  {
+    label: string;
+    shortLabel: string;
+    engine: string;
+    zipName: string;
+    folderName: string;
+    extensionsUrl: string;
+  }
+> = {
+  edge: {
+    label: 'Microsoft Edge',
+    shortLabel: 'Edge',
+    engine: 'Chromium MV3',
+    zipName: 'cadence-edge-extension.zip',
+    folderName: 'cadence-edge-extension',
+    extensionsUrl: 'edge://extensions',
+  },
+  chrome: {
+    label: 'Google Chrome',
+    shortLabel: 'Chrome',
+    engine: 'Chromium MV3',
+    zipName: 'cadence-chrome-extension.zip',
+    folderName: 'cadence-chrome-extension',
+    extensionsUrl: 'chrome://extensions',
+  },
+  firefox: {
+    label: 'Mozilla Firefox',
+    shortLabel: 'Firefox',
+    engine: 'Gecko MV3',
+    zipName: 'cadence-firefox-addon.zip',
+    folderName: 'cadence-firefox-addon',
+    extensionsUrl: 'about:debugging#/runtime/this-firefox',
+  },
+};
 
 export interface ExtensionConfig {
   preset: PresetId;

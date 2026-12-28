@@ -1,4 +1,4 @@
-import { ExtensionConfig } from './types';
+import { BROWSER_META, ExtensionConfig, TargetBrowser } from './types';
 
 export interface ExtensionFile {
   path: string;
@@ -7,18 +7,16 @@ export interface ExtensionFile {
   content: string;
 }
 
-function buildManifest(cfg: ExtensionConfig): string {
-  const manifest = {
+function buildManifest(cfg: ExtensionConfig, target: TargetBrowser): string {
+  const meta = BROWSER_META[target];
+  const base: Record<string, unknown> = {
     manifest_version: 3,
     name: 'Cadence — Instagram Discovery Helper',
     version: '1.0.0',
     description:
-      'Paced profile discovery for Instagram on Microsoft Edge with customizable delays, curved pointer simulation, daily caps, and action-block pause protection.',
+      `Paced profile discovery for Instagram on ${meta.label} with customizable delays, curved pointer simulation, auto-scroll, daily caps, and action-block pause protection.`,
     permissions: ['storage', 'alarms', 'activeTab', 'scripting'],
     host_permissions: ['https://www.instagram.com/*'],
-    background: {
-      service_worker: 'background.js',
-    },
     action: {
       default_popup: 'popup.html',
       default_title: 'Cadence Discovery Helper',
@@ -28,7 +26,6 @@ function buildManifest(cfg: ExtensionConfig): string {
         128: 'icons/icon128.png',
       },
     },
-    options_page: 'options.html',
     icons: {
       16: 'icons/icon16.png',
       48: 'icons/icon48.png',
@@ -41,19 +38,38 @@ function buildManifest(cfg: ExtensionConfig): string {
         run_at: 'document_idle',
       },
     ],
-    // Baked preset note for user inspection
     short_name: cfg.dryRunByDefault ? 'Cadence (Dry-Run)' : 'Cadence',
   };
-  return JSON.stringify(manifest, null, 2);
+
+  if (target === 'firefox') {
+    base.background = { scripts: ['background.js'] };
+    base.options_ui = { page: 'options.html', open_in_tab: true };
+    base.browser_specific_settings = {
+      gecko: {
+        id: 'cadence-discovery@local.addon',
+        strict_min_version: '121.0',
+      },
+    };
+  } else {
+    base.background = { service_worker: 'background.js' };
+    base.options_page = 'options.html';
+  }
+
+  return JSON.stringify(base, null, 2);
 }
 
-function buildBackgroundJs(cfg: ExtensionConfig): string {
+function buildBackgroundJs(cfg: ExtensionConfig, target: TargetBrowser): string {
   const serializedDefaults = JSON.stringify(cfg, null, 2)
     .split('\n')
     .map((line, i) => (i === 0 ? line : `  ${line}`))
     .join('\n');
 
-  return `// Cadence — Microsoft Edge Manifest V3 Service Worker
+  const meta = BROWSER_META[target];
+
+  return `// Cadence — ${meta.label} (${meta.engine}) Background Script
+const ext = typeof globalThis.browser !== 'undefined' ? globalThis.browser : globalThis.chrome;
+const isFirefox = typeof globalThis.browser !== 'undefined' && Boolean(globalThis.browser.runtime);
+
 const DEFAULT_CONFIG = ${serializedDefaults};
 
 const DEFAULT_STATS = {
@@ -82,7 +98,7 @@ function getDayKey() {
 }
 
 async function ensureState() {
-  const stored = await chrome.storage.local.get(['config', 'stats', 'running', 'dryRun']);
+  const stored = await ext.storage.local.get(['config', 'stats', 'running', 'dryRun']);
   const config = { ...DEFAULT_CONFIG, ...(stored.config || {}) };
   const stats = { ...DEFAULT_STATS, ...(stored.stats || {}) };
   const running = Boolean(stored.running);
@@ -102,170 +118,167 @@ async function ensureState() {
     stats.lastDayKey = dayKey;
   }
 
-  await chrome.storage.local.set({ config, stats, running, dryRun });
+  await ext.storage.local.set({ config, stats, running, dryRun });
   updateBadge(running, dryRun, stats);
   return { config, stats, running, dryRun };
 }
 
 function updateBadge(running, dryRun, stats) {
   if (stats.status === 'blocked') {
-    chrome.action.setBadgeText({ text: 'ERR' });
-    chrome.action.setBadgeBackgroundColor({ color: '#B91C1C' });
+    ext.action.setBadgeText({ text: 'ERR' });
+    ext.action.setBadgeBackgroundColor({ color: '#B91C1C' });
     return;
   }
   if (running && stats.status === 'break') {
-    chrome.action.setBadgeText({ text: 'BRK' });
-    chrome.action.setBadgeBackgroundColor({ color: '#B45309' });
+    ext.action.setBadgeText({ text: 'BRK' });
+    ext.action.setBadgeBackgroundColor({ color: '#B45309' });
     return;
   }
   if (running && dryRun) {
-    chrome.action.setBadgeText({ text: 'DRY' });
-    chrome.action.setBadgeBackgroundColor({ color: '#0F62FE' });
+    ext.action.setBadgeText({ text: 'DRY' });
+    ext.action.setBadgeBackgroundColor({ color: '#0F62FE' });
     return;
   }
   if (running) {
     const total = stats.likesToday + stats.followsToday;
-    chrome.action.setBadgeText({ text: String(total) });
-    chrome.action.setBadgeBackgroundColor({ color: '#15803D' });
+    ext.action.setBadgeText({ text: String(total) });
+    ext.action.setBadgeBackgroundColor({ color: '#15803D' });
     return;
   }
-  chrome.action.setBadgeText({ text: '' });
+  ext.action.setBadgeText({ text: '' });
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
+ext.runtime.onInstalled.addListener(async () => {
   await ensureState();
-  chrome.alarms.create('cadence_quota_tick', { periodInMinutes: 1 });
+  ext.alarms.create('cadence_quota_tick', { periodInMinutes: 1 });
 });
 
-chrome.alarms.onAlarm.addListener(async (alarm) => {
+ext.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'cadence_quota_tick') {
     await ensureState();
   }
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  (async () => {
-    const state = await ensureState();
+async function handleMessage(message) {
+  const state = await ensureState();
 
-    if (message.type === 'GET_STATE') {
-      sendResponse(state);
-      return;
-    }
+  if (message.type === 'GET_STATE') {
+    return state;
+  }
 
-    if (message.type === 'SET_RUNNING') {
-      const nextRunning = Boolean(message.running);
-      if (nextRunning && state.stats.cooldownUntil > Date.now()) {
-        const minsLeft = Math.ceil((state.stats.cooldownUntil - Date.now()) / 60000);
-        state.stats.status = 'blocked';
-        state.stats.statusMessage = \`Cooldown active (\${minsLeft}m remaining)\`;
-        await chrome.storage.local.set({ running: false, stats: state.stats });
-        updateBadge(false, state.dryRun, state.stats);
-        sendResponse({ ...state, running: false });
-        return;
-      }
-      state.stats.status = nextRunning ? 'running' : 'paused';
-      state.stats.statusMessage = nextRunning
-        ? state.dryRun ? 'Dry-run active — highlighting only' : 'Discovery running'
-        : 'Paused by user';
-      await chrome.storage.local.set({ running: nextRunning, stats: state.stats });
-      updateBadge(nextRunning, state.dryRun, state.stats);
-      broadcastToInstagram({ type: 'CADENCE_STATE_SYNC', running: nextRunning, dryRun: state.dryRun, config: state.config });
-      sendResponse({ ...state, running: nextRunning });
-      return;
-    }
-
-    if (message.type === 'UPDATE_CONFIG') {
-      const nextConfig = { ...state.config, ...(message.config || {}) };
-      await chrome.storage.local.set({ config: nextConfig });
-      broadcastToInstagram({ type: 'CADENCE_STATE_SYNC', running: state.running, dryRun: state.dryRun, config: nextConfig });
-      sendResponse({ ...state, config: nextConfig });
-      return;
-    }
-
-    if (message.type === 'SET_DRY_RUN') {
-      const nextDryRun = Boolean(message.dryRun);
-      await chrome.storage.local.set({ dryRun: nextDryRun });
-      updateBadge(state.running, nextDryRun, state.stats);
-      broadcastToInstagram({ type: 'CADENCE_STATE_SYNC', running: state.running, dryRun: nextDryRun, config: state.config });
-      sendResponse({ ...state, dryRun: nextDryRun });
-      return;
-    }
-
-    if (message.type === 'RECORD_EVENT') {
-      const { kind, handle, detail, dryRunEvent } = message;
-      const stats = state.stats;
-
-      if (kind === 'like' && !dryRunEvent) {
-        stats.likesThisHour += 1;
-        stats.likesToday += 1;
-        stats.sessionActions += 1;
-      } else if (kind === 'follow' && !dryRunEvent) {
-        stats.followsThisHour += 1;
-        stats.followsToday += 1;
-        stats.sessionActions += 1;
-      } else if (kind === 'skip') {
-        stats.skippedToday += 1;
-      } else if (kind === 'blocked') {
-        stats.status = 'blocked';
-        stats.statusMessage = detail || 'Action block detected — paused automatically';
-        stats.cooldownUntil = Date.now() + (state.config.pauseCooldownMinutes || 120) * 60000;
-        await chrome.storage.local.set({ running: false, stats });
-        updateBadge(false, state.dryRun, stats);
-      } else if (kind === 'status' && message.status) {
-        stats.status = message.status;
-        stats.statusMessage = detail || stats.statusMessage;
-      }
-
-      if (detail) {
-        stats.logs.unshift({
-          ts: Date.now(),
-          kind,
-          handle: handle || '',
-          detail,
-        });
-        stats.logs = stats.logs.slice(0, 60);
-      }
-
-      await chrome.storage.local.set({ stats });
-      updateBadge(kind === 'blocked' ? false : state.running, state.dryRun, stats);
-      sendResponse({ ok: true, stats });
-      return;
-    }
-
-    if (message.type === 'RESET_STATS') {
-      const reset = {
-        ...DEFAULT_STATS,
-        lastHourKey: getHourKey(),
-        lastDayKey: getDayKey(),
-        statusMessage: 'Counters cleared',
-      };
-      await chrome.storage.local.set({ stats: reset, running: false });
-      updateBadge(false, state.dryRun, reset);
-      sendResponse({ ok: true, stats: reset });
-      return;
-    }
-
-    if (message.type === 'STOP_EMERGENCY') {
-      state.stats.status = 'paused';
-      state.stats.statusMessage = 'Stopped with Escape key';
-      state.stats.logs.unshift({ ts: Date.now(), kind: 'status', handle: '', detail: 'Emergency stop triggered (Esc)' });
-      state.stats.logs = state.stats.logs.slice(0, 60);
-      await chrome.storage.local.set({ running: false, stats: state.stats });
+  if (message.type === 'SET_RUNNING') {
+    const nextRunning = Boolean(message.running);
+    if (nextRunning && state.stats.cooldownUntil > Date.now()) {
+      const minsLeft = Math.ceil((state.stats.cooldownUntil - Date.now()) / 60000);
+      state.stats.status = 'blocked';
+      state.stats.statusMessage = \`Cooldown active (\${minsLeft}m remaining)\`;
+      await ext.storage.local.set({ running: false, stats: state.stats });
       updateBadge(false, state.dryRun, state.stats);
-      sendResponse({ ok: true });
-      return;
+      return { ...state, running: false };
+    }
+    state.stats.status = nextRunning ? 'running' : 'paused';
+    state.stats.statusMessage = nextRunning
+      ? state.dryRun ? 'Dry-run active — highlighting only' : 'Discovery running'
+      : 'Paused by user';
+    await ext.storage.local.set({ running: nextRunning, stats: state.stats });
+    updateBadge(nextRunning, state.dryRun, state.stats);
+    broadcastToInstagram({ type: 'CADENCE_STATE_SYNC', running: nextRunning, dryRun: state.dryRun, config: state.config });
+    return { ...state, running: nextRunning };
+  }
+
+  if (message.type === 'UPDATE_CONFIG') {
+    const nextConfig = { ...state.config, ...(message.config || {}) };
+    await ext.storage.local.set({ config: nextConfig });
+    broadcastToInstagram({ type: 'CADENCE_STATE_SYNC', running: state.running, dryRun: state.dryRun, config: nextConfig });
+    return { ...state, config: nextConfig };
+  }
+
+  if (message.type === 'SET_DRY_RUN') {
+    const nextDryRun = Boolean(message.dryRun);
+    await ext.storage.local.set({ dryRun: nextDryRun });
+    updateBadge(state.running, nextDryRun, state.stats);
+    broadcastToInstagram({ type: 'CADENCE_STATE_SYNC', running: state.running, dryRun: nextDryRun, config: state.config });
+    return { ...state, dryRun: nextDryRun };
+  }
+
+  if (message.type === 'RECORD_EVENT') {
+    const { kind, handle, detail, dryRunEvent } = message;
+    const stats = state.stats;
+
+    if (kind === 'like' && !dryRunEvent) {
+      stats.likesThisHour += 1;
+      stats.likesToday += 1;
+      stats.sessionActions += 1;
+    } else if (kind === 'follow' && !dryRunEvent) {
+      stats.followsThisHour += 1;
+      stats.followsToday += 1;
+      stats.sessionActions += 1;
+    } else if (kind === 'skip') {
+      stats.skippedToday += 1;
+    } else if (kind === 'blocked') {
+      stats.status = 'blocked';
+      stats.statusMessage = detail || 'Action block detected — paused automatically';
+      stats.cooldownUntil = Date.now() + (state.config.pauseCooldownMinutes || 120) * 60000;
+      await ext.storage.local.set({ running: false, stats });
+      updateBadge(false, state.dryRun, stats);
+    } else if (kind === 'status' && message.status) {
+      stats.status = message.status;
+      stats.statusMessage = detail || stats.statusMessage;
     }
 
-    sendResponse({ ok: false, error: 'Unknown message type' });
-  })();
+    if (detail) {
+      stats.logs.unshift({
+        ts: Date.now(),
+        kind,
+        handle: handle || '',
+        detail,
+      });
+      stats.logs = stats.logs.slice(0, 60);
+    }
+
+    await ext.storage.local.set({ stats });
+    updateBadge(kind === 'blocked' ? false : state.running, state.dryRun, stats);
+    return { ok: true, stats };
+  }
+
+  if (message.type === 'RESET_STATS') {
+    const reset = {
+      ...DEFAULT_STATS,
+      lastHourKey: getHourKey(),
+      lastDayKey: getDayKey(),
+      statusMessage: 'Counters cleared',
+    };
+    await ext.storage.local.set({ stats: reset, running: false });
+    updateBadge(false, state.dryRun, reset);
+    return { ok: true, stats: reset };
+  }
+
+  if (message.type === 'STOP_EMERGENCY') {
+    state.stats.status = 'paused';
+    state.stats.statusMessage = 'Stopped with Escape key';
+    state.stats.logs.unshift({ ts: Date.now(), kind: 'status', handle: '', detail: 'Emergency stop triggered (Esc)' });
+    state.stats.logs = state.stats.logs.slice(0, 60);
+    await ext.storage.local.set({ running: false, stats: state.stats });
+    updateBadge(false, state.dryRun, state.stats);
+    return { ok: true };
+  }
+
+  return { ok: false, error: 'Unknown message type' };
+}
+
+ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (isFirefox) {
+    return handleMessage(message);
+  }
+  handleMessage(message).then(sendResponse).catch((err) => sendResponse({ ok: false, error: String(err) }));
   return true;
 });
 
 async function broadcastToInstagram(payload) {
-  const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
+  const tabs = await ext.tabs.query({ url: 'https://www.instagram.com/*' });
   for (const tab of tabs) {
     if (tab.id) {
-      chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
+      Promise.resolve(ext.tabs.sendMessage(tab.id, payload)).catch(() => {});
     }
   }
 }
@@ -273,9 +286,9 @@ async function broadcastToInstagram(payload) {
 }
 
 function buildContentJs(): string {
-  return `// Cadence — Instagram Discovery Content Script (Microsoft Edge MV3)
+  return `// Cadence — Instagram Discovery Content Script (Edge / Chrome / Firefox MV3)
 // Implements randomized delays, curved Bézier pointer movement, hover dwell,
-// variable scroll rhythm, safety caps, dry-run highlighting, and block detection.
+// auto-scroll, variable scroll rhythm, safety caps, dry-run highlighting, and block detection.
 //
 // Important transparency note:
 // Browser-dispatched MouseEvent/PointerEvent objects always have event.isTrusted === false.
@@ -285,6 +298,8 @@ function buildContentJs(): string {
 (() => {
   if (window.__CADENCE_LOADED__) return;
   window.__CADENCE_LOADED__ = true;
+
+  const ext = typeof globalThis.browser !== 'undefined' ? globalThis.browser : globalThis.chrome;
 
   let running = false;
   let dryRun = true;
@@ -704,7 +719,7 @@ function buildContentJs(): string {
 
   async function report(kind, detail, handle = '', extra = {}) {
     try {
-      return await chrome.runtime.sendMessage({
+      return await ext.runtime.sendMessage({
         type: 'RECORD_EVENT',
         kind,
         handle,
@@ -734,7 +749,7 @@ function buildContentJs(): string {
     let emptyScrollStreak = 0;
 
     while (running && token === stopToken) {
-      const state = await chrome.runtime.sendMessage({ type: 'GET_STATE' }).catch(() => null);
+      const state = await ext.runtime.sendMessage({ type: 'GET_STATE' }).catch(() => null);
       if (!state || !state.running) break;
       config = state.config;
       dryRun = state.dryRun;
@@ -779,7 +794,7 @@ function buildContentJs(): string {
           }
           running = false;
           await report('status', \`Paused after \${limit} scrolls without new posts\`, '', { status: 'paused' });
-          await chrome.storage.local.set({ running: false });
+          await ext.storage.local.set({ running: false });
           break;
         }
 
@@ -855,7 +870,7 @@ function buildContentJs(): string {
       }
 
       // 8. Check micro-break cadence
-      const refreshed = await chrome.runtime.sendMessage({ type: 'GET_STATE' }).catch(() => null);
+      const refreshed = await ext.runtime.sendMessage({ type: 'GET_STATE' }).catch(() => null);
       if (
         refreshed &&
         config.enableMicroBreaks &&
@@ -886,11 +901,11 @@ function buildContentJs(): string {
       running = false;
       stopToken += 1;
       if (cursorEl) cursorEl.style.opacity = '0';
-      chrome.runtime.sendMessage({ type: 'STOP_EMERGENCY' }).catch(() => {});
+      ext.runtime.sendMessage({ type: 'STOP_EMERGENCY' }).catch(() => {});
     }
   });
 
-  chrome.runtime.onMessage.addListener((message) => {
+  ext.runtime.onMessage.addListener((message) => {
     if (message.type === 'CADENCE_STATE_SYNC') {
       config = message.config;
       dryRun = message.dryRun;
@@ -907,7 +922,7 @@ function buildContentJs(): string {
   });
 
   // Hydrate on load
-  chrome.runtime.sendMessage({ type: 'GET_STATE' }).then((state) => {
+  ext.runtime.sendMessage({ type: 'GET_STATE' }).then((state) => {
     if (!state) return;
     config = state.config;
     dryRun = state.dryRun;
@@ -1093,7 +1108,8 @@ body {
 }
 
 function buildPopupJs(): string {
-  return `const modeSelect = document.getElementById('mode-select');
+  return `const ext = typeof globalThis.browser !== 'undefined' ? globalThis.browser : globalThis.chrome;
+const modeSelect = document.getElementById('mode-select');
 const minDelayInput = document.getElementById('min-delay');
 const maxDelayInput = document.getElementById('max-delay');
 const dryRunToggle = document.getElementById('dry-run-toggle');
@@ -1152,42 +1168,42 @@ function render(state) {
 }
 
 async function refresh() {
-  const state = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
+  const state = await ext.runtime.sendMessage({ type: 'GET_STATE' });
   if (state) render(state);
 }
 
 toggleBtn.addEventListener('click', async () => {
   if (!currentState) return;
-  const next = await chrome.runtime.sendMessage({ type: 'SET_RUNNING', running: !currentState.running });
+  const next = await ext.runtime.sendMessage({ type: 'SET_RUNNING', running: !currentState.running });
   if (next) render(next);
 });
 
 modeSelect.addEventListener('change', async () => {
-  const next = await chrome.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { mode: modeSelect.value } });
+  const next = await ext.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { mode: modeSelect.value } });
   if (next) render(next);
 });
 
 const pushDelays = async () => {
   const minDelaySec = Math.max(4, Number(minDelayInput.value) || 20);
   const maxDelaySec = Math.max(minDelaySec, Number(maxDelayInput.value) || 40);
-  const next = await chrome.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { minDelaySec, maxDelaySec } });
+  const next = await ext.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { minDelaySec, maxDelaySec } });
   if (next) render(next);
 };
 minDelayInput.addEventListener('change', pushDelays);
 maxDelayInput.addEventListener('change', pushDelays);
 
 dryRunToggle.addEventListener('change', async () => {
-  const next = await chrome.runtime.sendMessage({ type: 'SET_DRY_RUN', dryRun: dryRunToggle.checked });
+  const next = await ext.runtime.sendMessage({ type: 'SET_DRY_RUN', dryRun: dryRunToggle.checked });
   if (next) render(next);
 });
 
 cursorToggle.addEventListener('change', async () => {
-  const next = await chrome.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { simulateCursor: cursorToggle.checked } });
+  const next = await ext.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { simulateCursor: cursorToggle.checked } });
   if (next) render(next);
 });
 
 autoscrollToggle.addEventListener('change', async () => {
-  const next = await chrome.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { enableAutoScroll: autoscrollToggle.checked } });
+  const next = await ext.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { enableAutoScroll: autoscrollToggle.checked } });
   if (next) render(next);
 });
 
@@ -1308,10 +1324,11 @@ button {
 }
 
 function buildOptionsJs(): string {
-  return `const byId = (id) => document.getElementById(id);
+  return `const ext = typeof globalThis.browser !== 'undefined' ? globalThis.browser : globalThis.chrome;
+const byId = (id) => document.getElementById(id);
 
 async function load() {
-  const state = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
+  const state = await ext.runtime.sendMessage({ type: 'GET_STATE' });
   if (!state) return;
   const c = state.config;
   byId('hover-min').value = c.hoverDwellMinMs;
@@ -1361,13 +1378,13 @@ byId('save-btn').addEventListener('click', async () => {
     customLikeSelector: byId('custom-like').value.trim(),
     customFollowSelector: byId('custom-follow').value.trim(),
   };
-  await chrome.runtime.sendMessage({ type: 'UPDATE_CONFIG', config });
+  await ext.runtime.sendMessage({ type: 'UPDATE_CONFIG', config });
   byId('saved-msg').textContent = 'Settings saved';
   setTimeout(() => { byId('saved-msg').textContent = ''; }, 2400);
 });
 
 byId('reset-btn').addEventListener('click', async () => {
-  await chrome.runtime.sendMessage({ type: 'RESET_STATS' });
+  await ext.runtime.sendMessage({ type: 'RESET_STATS' });
   byId('saved-msg').textContent = 'Daily counters reset';
   setTimeout(() => { byId('saved-msg').textContent = ''; }, 2400);
 });
@@ -1376,12 +1393,33 @@ load();
 `;
 }
 
-function buildReadme(cfg: ExtensionConfig): string {
-  return `# Cadence — Microsoft Edge Add-on (Manifest V3)
+function buildReadme(cfg: ExtensionConfig, target: TargetBrowser): string {
+  const meta = BROWSER_META[target];
+  const installSteps =
+    target === 'firefox'
+      ? `## Install in Mozilla Firefox
+1. Unzip this folder to a permanent location on your computer.
+2. Open Firefox and navigate to \`about:debugging#/runtime/this-firefox\`.
+3. Click **Load Temporary Add-on…**.
+4. Select \`manifest.json\` inside the extracted \`${meta.folderName}\` folder.
+5. Pin **Cadence** to the toolbar, open \`https://www.instagram.com\`, and keep **Dry-run mode** enabled for your first run.
+6. Press \`Esc\` on the page at any time to stop automation immediately.
 
-Paced Instagram discovery helper built for Microsoft Edge with customizable randomized delays, curved Bézier cursor simulation, hover dwell, micro-breaks, hourly/daily safety caps, dry-run highlighting, and automatic action-block pause protection.
+> Note: Temporary add-ons remain loaded until Firefox restarts. For permanent installation on Firefox Release, submit or self-sign the archive as an \`.xpi\` via addons.mozilla.org (AMO).`
+      : `## Install in ${meta.label}
+1. Unzip this folder to a permanent location on your computer.
+2. Open ${meta.label} and navigate to \`${meta.extensionsUrl}\`.
+3. Enable **Developer mode**.
+4. Click **Load unpacked** and select the unzipped \`${meta.folderName}\` folder containing \`manifest.json\`.
+5. Pin **Cadence** to the toolbar, open \`https://www.instagram.com\`, and keep **Dry-run mode** enabled for your first test run.
+6. Press \`Esc\` on the page at any time to stop automation immediately.`;
+
+  return `# Cadence — ${meta.label} Extension (${meta.engine})
+
+Paced Instagram discovery helper built for ${meta.label} with customizable randomized delays, curved Bézier cursor simulation, hover dwell, auto-scroll, micro-breaks, hourly/daily safety caps, dry-run highlighting, and automatic action-block pause protection.
 
 ## Baked Default Settings
+- Target browser: \`${meta.label} (${meta.engine})\`
 - Mode: \`${cfg.mode}\`
 - Delay range: \`${cfg.minDelaySec}s – ${cfg.maxDelaySec}s\` (${cfg.gaussianJitter ? 'bell-weighted jitter' : 'uniform jitter'})
 - Daily caps: \`${cfg.maxLikesPerDay} likes/day\`, \`${cfg.maxFollowsPerDay} follows/day\`
@@ -1389,13 +1427,7 @@ Paced Instagram discovery helper built for Microsoft Edge with customizable rand
 - Auto-scroll feed: \`${cfg.enableAutoScroll ? 'Enabled' : 'Disabled'}\` (\`${cfg.scrollStepMinPx}–${cfg.scrollStepMaxPx}px\`, pause \`${cfg.scrollPauseMinSec}–${cfg.scrollPauseMaxSec}s\`)
 - Dry-run by default: \`${cfg.dryRunByDefault ? 'Yes' : 'No'}\`
 
-## Install in Microsoft Edge
-1. Unzip this folder to a permanent location on your computer.
-2. Open Microsoft Edge and navigate to \`edge://extensions\`.
-3. Enable **Developer mode** in the left sidebar.
-4. Click **Load unpacked** and select the unzipped folder containing \`manifest.json\`.
-5. Pin **Cadence** to the toolbar, open \`https://www.instagram.com\`, and keep **Dry-run mode** enabled for your first test run.
-6. Press \`Esc\` on the page at any time to stop automation immediately.
+${installSteps}
 
 ## Account Safety & Platform Notice
 - Automated liking and following may violate Instagram's Terms of Service and can result in temporary action blocks or account restrictions, even with conservative delays.
@@ -1404,24 +1436,28 @@ Paced Instagram discovery helper built for Microsoft Edge with customizable rand
 `;
 }
 
-export function generateExtensionFiles(cfg: ExtensionConfig): ExtensionFile[] {
+export function generateExtensionFiles(
+  cfg: ExtensionConfig,
+  target: TargetBrowser = 'edge'
+): ExtensionFile[] {
+  const meta = BROWSER_META[target];
   return [
     {
       path: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 declaration for Microsoft Edge permissions, service worker, popup, and content script.',
-      content: buildManifest(cfg),
+      description: `Manifest V3 declaration for ${meta.label} (${meta.engine}) permissions, background script, popup, and content script.`,
+      content: buildManifest(cfg, target),
     },
     {
       path: 'background.js',
       language: 'javascript',
-      description: 'Service worker managing quota alarms, badge state, emergency stop, and cooldown latching.',
-      content: buildBackgroundJs(cfg),
+      description: `Cross-browser background script (${target === 'firefox' ? 'Gecko event page' : 'Chromium service worker'}) managing quotas, badge state, and cooldown latching.`,
+      content: buildBackgroundJs(cfg, target),
     },
     {
       path: 'content.js',
       language: 'javascript',
-      description: 'Page interaction engine with Bézier cursor paths, hover dwell, variable scroll, dry-run highlight, and circuit breaker.',
+      description: 'Page interaction engine with Bézier cursor paths, hover dwell, auto-scroll, dry-run highlight, and circuit breaker.',
       content: buildContentJs(),
     },
     {
@@ -1439,13 +1475,13 @@ export function generateExtensionFiles(cfg: ExtensionConfig): ExtensionFile[] {
     {
       path: 'popup.js',
       language: 'javascript',
-      description: 'Popup state sync, delay edits, Dry-Run toggle, and recent activity feed.',
+      description: 'Popup state sync, delay edits, Dry-Run toggle, auto-scroll toggle, and recent activity feed.',
       content: buildPopupJs(),
     },
     {
       path: 'options.html',
       language: 'html',
-      description: 'Full settings page for human-like interaction timing, skip lists, and CSS selector overrides.',
+      description: 'Full settings page for human-like interaction timing, auto-scroll pacing, skip lists, and CSS selector overrides.',
       content: buildOptionsHtml(),
     },
     {
@@ -1463,8 +1499,8 @@ export function generateExtensionFiles(cfg: ExtensionConfig): ExtensionFile[] {
     {
       path: 'README.md',
       language: 'markdown',
-      description: 'Edge sideloading steps, baked defaults summary, and Terms of Service notice.',
-      content: buildReadme(cfg),
+      description: `${meta.label} sideloading steps, baked defaults summary, and Terms of Service notice.`,
+      content: buildReadme(cfg, target),
     },
   ];
 }

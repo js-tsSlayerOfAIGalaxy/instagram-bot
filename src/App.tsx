@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Download } from 'lucide-react';
-import { DEFAULT_CONFIG, ExtensionConfig } from './extension/types';
+import { BROWSER_META, DEFAULT_CONFIG, ExtensionConfig, TargetBrowser } from './extension/types';
 import { downloadExtensionZip } from './extension/packZip';
 import { ConfigureView } from './components/ConfigureView';
 import { SimulatorView } from './components/SimulatorView';
@@ -10,6 +10,7 @@ import { InstallGuideView } from './components/InstallGuideView';
 type TabId = 'configure' | 'simulator' | 'code' | 'guide';
 
 const STORAGE_KEY = 'cadence_edge_config_v1';
+const BROWSER_STORAGE_KEY = 'cadence_target_browser_v1';
 
 const NAV_ITEMS: { id: TabId; label: string }[] = [
   { id: 'configure', label: 'Configure' },
@@ -29,9 +30,20 @@ function loadInitialConfig(): ExtensionConfig {
   }
 }
 
+function loadInitialBrowser(): TargetBrowser {
+  try {
+    const raw = localStorage.getItem(BROWSER_STORAGE_KEY);
+    if (raw === 'edge' || raw === 'chrome' || raw === 'firefox') return raw;
+    return 'edge';
+  } catch {
+    return 'edge';
+  }
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('configure');
   const [config, setConfig] = useState<ExtensionConfig>(loadInitialConfig);
+  const [targetBrowser, setTargetBrowser] = useState<TargetBrowser>(loadInitialBrowser);
   const [downloading, setDownloading] = useState(false);
   const [downloadedOnce, setDownloadedOnce] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -44,23 +56,35 @@ export default function App() {
     }
   }, [config]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(BROWSER_STORAGE_KEY, targetBrowser);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [targetBrowser]);
+
   const handlePatchConfig = useCallback((patch: Partial<ExtensionConfig>) => {
     setConfig((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  const handleDownloadZip = useCallback(async () => {
-    setDownloading(true);
-    setDownloadError(null);
-    try {
-      await downloadExtensionZip(config);
-      setDownloadedOnce(true);
-      setTimeout(() => setDownloadedOnce(false), 2600);
-    } catch (err) {
-      setDownloadError(err instanceof Error ? err.message : 'Failed to build extension archive.');
-    } finally {
-      setDownloading(false);
-    }
-  }, [config]);
+  const handleDownloadZip = useCallback(
+    async (explicitTarget?: TargetBrowser) => {
+      const target = explicitTarget ?? targetBrowser;
+      setDownloading(true);
+      setDownloadError(null);
+      try {
+        await downloadExtensionZip(config, target);
+        setDownloadedOnce(true);
+        setTimeout(() => setDownloadedOnce(false), 2600);
+      } catch (err) {
+        setDownloadError(err instanceof Error ? err.message : 'Failed to build extension archive.');
+      } finally {
+        setDownloading(false);
+      }
+    },
+    [config, targetBrowser]
+  );
 
   return (
     <div className="min-h-screen bg-[#F7F8FA] text-[#111827] flex flex-col">
@@ -102,7 +126,7 @@ export default function App() {
           <div className="shrink-0">
             <button
               type="button"
-              onClick={handleDownloadZip}
+              onClick={() => handleDownloadZip()}
               disabled={downloading}
               className="inline-flex items-center gap-2 px-4 py-2 text-[13px] font-semibold text-white bg-[#0F62FE] rounded-lg hover:bg-[#0353E9] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -114,7 +138,7 @@ export default function App() {
               ) : (
                 <>
                   <Download className="w-4 h-4" />
-                  {downloading ? 'Packaging…' : 'Download .zip'}
+                  {downloading ? 'Packaging…' : `Download (${BROWSER_META[targetBrowser].shortLabel})`}
                 </>
               )}
             </button>
@@ -159,10 +183,18 @@ export default function App() {
         {activeTab === 'simulator' && (
           <SimulatorView config={config} onChange={handlePatchConfig} />
         )}
-        {activeTab === 'code' && <CodeInspectorView config={config} />}
+        {activeTab === 'code' && (
+          <CodeInspectorView
+            config={config}
+            targetBrowser={targetBrowser}
+            onChangeBrowser={setTargetBrowser}
+          />
+        )}
         {activeTab === 'guide' && (
           <InstallGuideView
             config={config}
+            targetBrowser={targetBrowser}
+            onChangeBrowser={setTargetBrowser}
             onImportConfig={setConfig}
             onDownloadZip={handleDownloadZip}
           />
@@ -172,7 +204,7 @@ export default function App() {
       {/* Quiet minimal footer */}
       <footer className="border-t border-[#E4E7EC] bg-white">
         <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#6B7280]">
-          <span>Cadence — Manifest V3 Microsoft Edge Add-on Builder</span>
+          <span>Cadence — Manifest V3 Extension Builder for Edge, Chrome &amp; Firefox</span>
           <div className="flex items-center gap-4">
             <button
               type="button"
@@ -186,7 +218,7 @@ export default function App() {
               onClick={() => setActiveTab('guide')}
               className="hover:text-[#111827] transition-colors"
             >
-              Edge Setup Guide
+              Browser Setup Guide
             </button>
           </div>
         </div>
