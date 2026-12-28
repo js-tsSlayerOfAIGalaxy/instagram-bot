@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Play, RefreshCw, X } from 'lucide-react';
 import {
   ActionMode,
+  BROWSER_META,
   DownloadCounts,
   ExtensionConfig,
   PRESET_CONFIGS,
@@ -12,10 +13,13 @@ import {
   formatHour,
   sampleDelay,
 } from '../extension/types';
+import { DownloadRow } from '../db/downloadDb';
 
 interface ConfigureViewProps {
   config: ExtensionConfig;
   downloadCounts: DownloadCounts;
+  lastDownload: DownloadRow | null;
+  dbReady: boolean;
   onChange: (patch: Partial<ExtensionConfig>) => void;
   onJumpToSimulator: () => void;
   onJumpToGuide: () => void;
@@ -267,6 +271,8 @@ function CursorPathPreview({ config }: { config: ExtensionConfig }) {
 export function ConfigureView({
   config,
   downloadCounts,
+  lastDownload,
+  dbReady,
   onChange,
   onJumpToSimulator,
   onJumpToGuide,
@@ -355,11 +361,11 @@ export function ConfigureView({
           </div>
         </div>
 
-        {/* Download Counter */}
-        <div className="lg:border-l lg:border-[#ECEEF2] lg:pl-8 pt-5 lg:pt-0 border-t lg:border-t-0 border-[#ECEEF2] shrink-0 lg:min-w-[230px]">
+        {/* SQLite Download Counter */}
+        <div className="lg:border-l lg:border-[#ECEEF2] lg:pl-8 pt-5 lg:pt-0 border-t lg:border-t-0 border-[#ECEEF2] shrink-0 lg:min-w-[235px]">
           <div className="text-xs font-medium text-[#6B7280]">Package Downloads</div>
           <div className="text-[36px] leading-none font-semibold text-[#111827] font-mono tabular-nums mt-2">
-            {downloadCounts.total}
+            {dbReady ? downloadCounts.total : '—'}
           </div>
           <div className="flex items-center gap-2 text-xs text-[#6B7280] font-mono tabular-nums mt-3">
             <span>Edge {downloadCounts.edge}</span>
@@ -368,7 +374,11 @@ export function ConfigureView({
             <span aria-hidden="true">·</span>
             <span>Firefox {downloadCounts.firefox}</span>
           </div>
-          <div className="text-[11.5px] text-[#6B7280] mt-1">Saved locally in this browser</div>
+          <div className="text-[11.5px] text-[#6B7280] mt-1.5">
+            {lastDownload
+              ? `Last: ${BROWSER_META[lastDownload.browser].shortLabel}`
+              : 'Stored in local SQLite'}
+          </div>
         </div>
       </section>
 

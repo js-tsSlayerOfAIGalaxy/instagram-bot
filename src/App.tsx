@@ -8,6 +8,11 @@ import {
   TargetBrowser,
 } from './extension/types';
 import { downloadExtensionZip } from './extension/packZip';
+import {
+  DownloadRow,
+  loadDownloadSnapshot,
+  recordDownload,
+} from './db/downloadDb';
 import { ConfigureView } from './components/ConfigureView';
 import { SimulatorView } from './components/SimulatorView';
 import { CodeInspectorView } from './components/CodeInspectorView';
@@ -17,7 +22,6 @@ type TabId = 'configure' | 'simulator' | 'code' | 'guide';
 
 const STORAGE_KEY = 'cadence_edge_config_v1';
 const BROWSER_STORAGE_KEY = 'cadence_target_browser_v1';
-const DOWNLOAD_COUNTS_KEY = 'cadence_download_counts_v1';
 
 const EMPTY_COUNTS: DownloadCounts = { total: 0, edge: 0, chrome: 0, firefox: 0 };
 
@@ -51,26 +55,13 @@ function loadInitialBrowser(): TargetBrowser {
   }
 }
 
-function loadInitialCounts(): DownloadCounts {
-  try {
-    const raw = localStorage.getItem(DOWNLOAD_COUNTS_KEY);
-    if (!raw) return EMPTY_COUNTS;
-    const parsed = JSON.parse(raw) as Partial<DownloadCounts>;
-    const edge = Math.max(0, Number(parsed.edge) || 0);
-    const chrome = Math.max(0, Number(parsed.chrome) || 0);
-    const firefox = Math.max(0, Number(parsed.firefox) || 0);
-    const total = Math.max(edge + chrome + firefox, Number(parsed.total) || 0);
-    return { total, edge, chrome, firefox };
-  } catch {
-    return EMPTY_COUNTS;
-  }
-}
-
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('configure');
   const [config, setConfig] = useState<ExtensionConfig>(loadInitialConfig);
   const [targetBrowser, setTargetBrowser] = useState<TargetBrowser>(loadInitialBrowser);
-  const [downloadCounts, setDownloadCounts] = useState<DownloadCounts>(loadInitialCounts);
+  const [downloadCounts, setDownloadCounts] = useState<DownloadCounts>(EMPTY_COUNTS);
+  const [recentDownloads, setRecentDownloads] = useState<DownloadRow[]>([]);
+  const [dbReady, setDbReady] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadedBrowser, setDownloadedBrowser] = useState<TargetBrowser | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -112,12 +103,21 @@ export default function App() {
   }, [targetBrowser]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(DOWNLOAD_COUNTS_KEY, JSON.stringify(downloadCounts));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [downloadCounts]);
+    let active = true;
+    loadDownloadSnapshot()
+      .then((snap) => {
+        if (!active) return;
+        setDownloadCounts(snap.counts);
+        setRecentDownloads(snap.recent);
+        setDbReady(true);
+      })
+      .catch(() => {
+        if (active) setDbReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handlePatchConfig = useCallback((patch: Partial<ExtensionConfig>) => {
     setConfig((prev) => ({ ...prev, ...patch }));
@@ -132,11 +132,9 @@ export default function App() {
       setDownloadError(null);
       try {
         await downloadExtensionZip(config, target);
-        setDownloadCounts((prev) => ({
-          ...prev,
-          total: prev.total + 1,
-          [target]: prev[target] + 1,
-        }));
+        const snap = await recordDownload(target, config.preset, config.mode);
+        setDownloadCounts(snap.counts);
+        setRecentDownloads(snap.recent);
         setDownloadedBrowser(target);
         setTimeout(() => setDownloadedBrowser(null), 2600);
       } catch (err) {
@@ -279,6 +277,8 @@ export default function App() {
           <ConfigureView
             config={config}
             downloadCounts={downloadCounts}
+            lastDownload={recentDownloads[0] ?? null}
+            dbReady={dbReady}
             onChange={handlePatchConfig}
             onJumpToSimulator={() => setActiveTab('simulator')}
             onJumpToGuide={() => setActiveTab('guide')}
