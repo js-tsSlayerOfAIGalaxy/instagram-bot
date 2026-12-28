@@ -220,8 +220,10 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
     }
   }, [profile, likesCount, followsCount, skippedCount, likedHandles, followedHandles, logs]);
 
-  // Virtual cursor state inside the feed container
+  // Virtual cursor & scrollable feed refs
+  const scrollViewportRef = useRef<HTMLDivElement | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const articleRefs = useRef<Record<string, HTMLElement | null>>({});
   const likeRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const followRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const cursorPosRef = useRef<Point>({ x: 160, y: 120 });
@@ -230,6 +232,7 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
   const [trailPoints, setTrailPoints] = useState<Point[]>([]);
   const [ripple, setRipple] = useState<{ x: number; y: number; color: string; id: number } | null>(null);
   const [cursorVisible, setCursorVisible] = useState(false);
+  const [scrollPercent, setScrollPercent] = useState(0);
 
   const runTokenRef = useRef(0);
   const logIdRef = useRef(initialSession.logs.reduce((m, l) => Math.max(m, l.id), 0));
@@ -300,6 +303,83 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
     },
     [config.randomClickOffset]
   );
+
+  const updateScrollPercent = useCallback(() => {
+    const vp = scrollViewportRef.current;
+    if (!vp) return;
+    const maxScroll = Math.max(1, vp.scrollHeight - vp.clientHeight);
+    setScrollPercent(Math.min(100, Math.max(0, Math.round((vp.scrollTop / maxScroll) * 100))));
+  }, []);
+
+  const scrollFeedToPost = useCallback(
+    async (postId: string, token: number, speedScale: number): Promise<boolean> => {
+      const vp = scrollViewportRef.current;
+      const el = articleRefs.current[postId];
+      if (!vp || !el || !config.enableAutoScroll) return true;
+
+      const vRect = vp.getBoundingClientRect();
+      const eRect = el.getBoundingClientRect();
+      const targetScrollTop = Math.max(
+        0,
+        Math.min(vp.scrollHeight - vp.clientHeight, vp.scrollTop + (eRect.top - vRect.top) - 24)
+      );
+      const delta = targetScrollTop - vp.scrollTop;
+      if (Math.abs(delta) < 12) return true;
+
+      if (!config.variableScrollRhythm) {
+        vp.scrollTo({ top: targetScrollTop, behavior: 'smooth' });
+        const pauseMs = Math.max(220, (sampleDelay(config.scrollPauseMinSec, config.scrollPauseMaxSec, true) * 1000) / speedScale);
+        return sleepCancellable(pauseMs, token);
+      }
+
+      const bursts = Math.max(2, Math.min(4, Math.ceil(Math.abs(delta) / 180)));
+      let remaining = delta;
+      for (let i = 0; i < bursts; i++) {
+        if (token !== runTokenRef.current) return false;
+        const chunk = i === bursts - 1 ? remaining : remaining * sampleDelay(0.3, 0.55, false);
+        remaining -= chunk;
+        vp.scrollBy({ top: chunk, behavior: 'smooth' });
+        const stepWait = Math.max(120, Math.round(sampleDelay(220, 460, false) / speedScale));
+        await sleepCancellable(stepWait, token);
+      }
+
+      if (Math.random() * 100 < config.scrollBackChancePct) {
+        vp.scrollBy({ top: -sampleDelay(40, 100, false), behavior: 'smooth' });
+        await sleepCancellable(Math.max(160, Math.round(420 / speedScale)), token);
+        vp.scrollTo({ top: targetScrollTop, behavior: 'smooth' });
+        await sleepCancellable(Math.max(140, Math.round(320 / speedScale)), token);
+      }
+
+      const pauseMs = Math.max(
+        220,
+        (sampleDelay(config.scrollPauseMinSec, config.scrollPauseMaxSec, config.gaussianJitter) * 1000) / speedScale
+      );
+      return sleepCancellable(pauseMs, token);
+    },
+    [
+      config.enableAutoScroll,
+      config.gaussianJitter,
+      config.scrollBackChancePct,
+      config.scrollPauseMaxSec,
+      config.scrollPauseMinSec,
+      config.variableScrollRhythm,
+      sleepCancellable,
+    ]
+  );
+
+  const handleManualScrollStep = useCallback(() => {
+    const vp = scrollViewportRef.current;
+    if (!vp) return;
+    const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
+    if (vp.scrollTop >= maxScroll - 8) {
+      vp.scrollTo({ top: 0, behavior: 'smooth' });
+      pushLog('info', 'Auto-scroll: returned smoothly to top');
+      return;
+    }
+    const step = sampleDelay(config.scrollStepMinPx, config.scrollStepMaxPx, config.gaussianJitter);
+    vp.scrollBy({ top: step, behavior: 'smooth' });
+    pushLog('info', `Auto-scroll: stepped ${Math.round(step)}px down feed`);
+  }, [config.gaussianJitter, config.scrollStepMaxPx, config.scrollStepMinPx, pushLog]);
 
   const stopSimulation = useCallback((reason = 'Paused by user') => {
     runTokenRef.current += 1;
@@ -393,6 +473,13 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
       nextIndexRef.current += 1;
       const post = posts[idx];
       const lower = post.handle.toLowerCase();
+
+      // Auto-scroll viewport smoothly to next post before inspecting or clicking
+      if (config.enableAutoScroll) {
+        setStatusText(`Auto-scrolling to @${post.handle}`);
+        const scrolled = await scrollFeedToPost(post.id, token, speedScale);
+        if (!scrolled) break;
+      }
 
       // 1. Skip checks (own handle, skip list, imported following.json, verified, private)
       if (profile.handle && lower === profile.handle.toLowerCase()) {
@@ -496,6 +583,9 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
       setStatusText(`Waiting ${waitSec.toFixed(1)}s${config.idleCursorDrift ? ' · idle drift' : ''}`);
 
       if (config.simulateCursor && config.idleCursorDrift && feedRef.current) {
+        const vp = scrollViewportRef.current;
+        const minY = vp ? vp.scrollTop + 40 : 40;
+        const maxY = vp ? vp.scrollTop + vp.clientHeight - 40 : feedRef.current.clientHeight - 40;
         const half = waitMs / 2;
         await sleepCancellable(half, token);
         const driftPt = {
@@ -504,8 +594,8 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
             Math.min(feedRef.current.clientWidth - 40, cursorPosRef.current.x + sampleDelay(-90, 90, false))
           ),
           y: Math.max(
-            40,
-            Math.min(feedRef.current.clientHeight - 40, cursorPosRef.current.y + sampleDelay(-60, 60, false))
+            minY,
+            Math.min(Math.max(minY, maxY), cursorPosRef.current.y + sampleDelay(-60, 60, false))
           ),
         };
         await animateCursorTo(driftPt, token, speedScale * 0.7);
@@ -526,6 +616,7 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
     profile.followingSet,
     profile.handle,
     pushLog,
+    scrollFeedToPost,
     sleepCancellable,
   ]);
 
@@ -687,6 +778,16 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
                 />
               </label>
 
+              <label className="flex items-center justify-between text-xs text-[#374151] cursor-pointer">
+                <span>Auto-scroll through feed</span>
+                <input
+                  type="checkbox"
+                  checked={config.enableAutoScroll}
+                  onChange={(e) => onChange({ enableAutoScroll: e.target.checked, preset: 'custom' })}
+                  className="accent-[#0F62FE] w-4 h-4"
+                />
+              </label>
+
               <button
                 type="button"
                 onClick={handleToggleRun}
@@ -759,51 +860,64 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
           </div>
         </div>
 
-        {/* Right: Simulated Discovery Feed with Live Curved Cursor Overlay */}
+        {/* Right: Scrollable Discovery Feed with Live Curved Cursor Overlay */}
         <div className="lg:col-span-8">
-          <div
-            ref={feedRef}
-            className="relative bg-white border border-[#E4E7EC] rounded-xl p-5 overflow-hidden"
-          >
-            <div className="flex items-center justify-between mb-4 pb-3 border-b border-[#ECEEF2]">
+          <div className="bg-white border border-[#E4E7EC] rounded-xl overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[#ECEEF2] bg-white">
               <div className="text-sm font-semibold text-[#111827]">
                 {profile.customQueueHandles.length > 0
                   ? `Your Imported Offline Queue (${profile.customQueueHandles.length} accounts)`
                   : 'Sample Offline Discovery Feed'}
               </div>
-              <div className="text-xs text-[#6B7280]">
-                {config.simulateCursor ? 'Curved trail visible' : 'Direct click mode'}
+              <div className="flex items-center gap-3 text-xs text-[#6B7280]">
+                <span className="font-mono tabular-nums">Scroll {scrollPercent}%</span>
+                <button
+                  type="button"
+                  onClick={handleManualScrollStep}
+                  className="px-2.5 py-1 text-xs font-medium text-[#374151] bg-white border border-[#D0D5DD] rounded-md hover:bg-[#F9FAFB] transition-colors whitespace-nowrap"
+                >
+                  {scrollPercent >= 96 ? 'Scroll to Top' : 'Scroll Step'}
+                </button>
               </div>
             </div>
 
-            {blockedModal && (
-              <div className="mb-4 p-4 bg-[#FEF2F2] border border-[#FECACA] rounded-lg flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-[#B91C1C] shrink-0 mt-0.5" />
-                <div className="text-xs text-[#7F1D1D] flex-1">
-                  <div className="font-semibold text-sm mb-0.5">Try Again Later — Action Blocked</div>
-                  <p>
-                    Simulated Instagram restriction modal detected. Cadence&apos;s circuit breaker immediately paused
-                    the loop and started a {config.pauseCooldownMinutes}-minute cooldown.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setBlockedModal(false)}
-                  className="text-xs font-medium text-[#B91C1C] underline shrink-0"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
+            <div
+              ref={scrollViewportRef}
+              onScroll={updateScrollPercent}
+              className="max-h-[580px] overflow-y-auto"
+            >
+              <div ref={feedRef} className="relative p-5">
+                {blockedModal && (
+                  <div className="mb-4 p-4 bg-[#FEF2F2] border border-[#FECACA] rounded-lg flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-[#B91C1C] shrink-0 mt-0.5" />
+                    <div className="text-xs text-[#7F1D1D] flex-1">
+                      <div className="font-semibold text-sm mb-0.5">Try Again Later — Action Blocked</div>
+                      <p>
+                        Simulated Instagram restriction modal detected. Cadence&apos;s circuit breaker immediately
+                        paused the loop and started a {config.pauseCooldownMinutes}-minute cooldown.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setBlockedModal(false)}
+                      className="text-xs font-medium text-[#B91C1C] underline shrink-0"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {posts.map((post) => {
-                const alreadyFollowing = profile.followingSet.includes(post.handle.toLowerCase());
-                return (
-                  <article
-                    key={post.id}
-                    className="border border-[#E4E7EC] rounded-lg overflow-hidden bg-white flex flex-col"
-                  >
+                <div className="space-y-4 max-w-[540px] mx-auto">
+                  {posts.map((post) => {
+                    const alreadyFollowing = profile.followingSet.includes(post.handle.toLowerCase());
+                    return (
+                      <article
+                        key={post.id}
+                        ref={(el) => {
+                          articleRefs.current[post.id] = el;
+                        }}
+                        className="border border-[#E4E7EC] rounded-lg overflow-hidden bg-white flex flex-col"
+                      >
                     <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[#ECEEF2]">
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111827] truncate">
@@ -935,6 +1049,8 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
                 </svg>
               </div>
             )}
+              </div>
+            </div>
           </div>
         </div>
       </div>

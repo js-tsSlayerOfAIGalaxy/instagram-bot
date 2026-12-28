@@ -52,6 +52,15 @@ export interface ExtensionConfig {
   scrollBackChancePct: number; // 0 - 35
   naturalSkipChancePct: number; // 0 - 40
 
+  // Auto-scroll through feed
+  enableAutoScroll: boolean;
+  scrollStepMinPx: number;
+  scrollStepMaxPx: number;
+  scrollPauseMinSec: number;
+  scrollPauseMaxSec: number;
+  maxScrollsWithoutNewPosts: number;
+  autoScrollBackToTop: boolean;
+
   // Circuit breaker
   pauseOnActionBlock: boolean;
   pauseCooldownMinutes: number;
@@ -105,6 +114,14 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
   scrollBackChancePct: 12,
   naturalSkipChancePct: 15,
 
+  enableAutoScroll: true,
+  scrollStepMinPx: 380,
+  scrollStepMaxPx: 720,
+  scrollPauseMinSec: 2.0,
+  scrollPauseMaxSec: 5.2,
+  maxScrollsWithoutNewPosts: 6,
+  autoScrollBackToTop: false,
+
   pauseOnActionBlock: true,
   pauseCooldownMinutes: 120,
 
@@ -140,6 +157,13 @@ export const PRESET_CONFIGS: Record<Exclude<PresetId, 'custom'>, Partial<Extensi
     variableScrollRhythm: true,
     scrollBackChancePct: 12,
     naturalSkipChancePct: 15,
+    enableAutoScroll: true,
+    scrollStepMinPx: 340,
+    scrollStepMaxPx: 620,
+    scrollPauseMinSec: 2.4,
+    scrollPauseMaxSec: 5.8,
+    maxScrollsWithoutNewPosts: 6,
+    autoScrollBackToTop: false,
   },
   balanced: {
     preset: 'balanced',
@@ -168,6 +192,13 @@ export const PRESET_CONFIGS: Record<Exclude<PresetId, 'custom'>, Partial<Extensi
     variableScrollRhythm: true,
     scrollBackChancePct: 8,
     naturalSkipChancePct: 10,
+    enableAutoScroll: true,
+    scrollStepMinPx: 420,
+    scrollStepMaxPx: 760,
+    scrollPauseMinSec: 1.6,
+    scrollPauseMaxSec: 3.8,
+    maxScrollsWithoutNewPosts: 8,
+    autoScrollBackToTop: false,
   },
   discovery: {
     preset: 'discovery',
@@ -196,6 +227,13 @@ export const PRESET_CONFIGS: Record<Exclude<PresetId, 'custom'>, Partial<Extensi
     variableScrollRhythm: true,
     scrollBackChancePct: 4,
     naturalSkipChancePct: 5,
+    enableAutoScroll: true,
+    scrollStepMinPx: 520,
+    scrollStepMaxPx: 920,
+    scrollPauseMinSec: 0.9,
+    scrollPauseMaxSec: 2.4,
+    maxScrollsWithoutNewPosts: 10,
+    autoScrollBackToTop: true,
   },
 };
 

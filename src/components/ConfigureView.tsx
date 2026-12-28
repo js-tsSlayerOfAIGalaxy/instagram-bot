@@ -623,6 +623,141 @@ export function ConfigureView({ config, onChange, onJumpToSimulator }: Configure
                 checked={config.variableScrollRhythm}
                 onChange={(variableScrollRhythm) => onChange({ variableScrollRhythm, preset: 'custom' })}
               />
+
+              <div className="pt-3 space-y-4">
+                <ToggleRow
+                  label="Auto-scroll through Instagram feed"
+                  description="Smoothly scrolls to load and discover new posts automatically"
+                  checked={config.enableAutoScroll}
+                  onChange={(enableAutoScroll) => onChange({ enableAutoScroll, preset: 'custom' })}
+                />
+
+                {config.enableAutoScroll && (
+                  <div className="pb-2 space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                      <div>
+                        <div className="flex items-center justify-between text-xs mb-2">
+                          <span className="font-medium text-[#374151]">Scroll Step Distance</span>
+                          <span className="font-mono tabular-nums text-[#111827]">
+                            {config.scrollStepMinPx}–{config.scrollStepMaxPx} px
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={120}
+                            max={1400}
+                            step={20}
+                            value={config.scrollStepMinPx}
+                            onChange={(e) => {
+                              const next = Math.max(120, Number(e.target.value) || 120);
+                              onChange({
+                                scrollStepMinPx: next,
+                                scrollStepMaxPx: Math.max(next + 40, config.scrollStepMaxPx),
+                                preset: 'custom',
+                              });
+                            }}
+                            className="w-full h-9 px-2.5 text-sm font-mono tabular-nums border border-[#D0D5DD] rounded-md"
+                            aria-label="Minimum scroll step in pixels"
+                          />
+                          <span className="text-[#6B7280] text-xs">to</span>
+                          <input
+                            type="number"
+                            min={160}
+                            max={1800}
+                            step={20}
+                            value={config.scrollStepMaxPx}
+                            onChange={(e) =>
+                              onChange({
+                                scrollStepMaxPx: Math.max(config.scrollStepMinPx + 20, Number(e.target.value) || 400),
+                                preset: 'custom',
+                              })
+                            }
+                            className="w-full h-9 px-2.5 text-sm font-mono tabular-nums border border-[#D0D5DD] rounded-md"
+                            aria-label="Maximum scroll step in pixels"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between text-xs mb-2">
+                          <span className="font-medium text-[#374151]">Pause Between Scrolls</span>
+                          <span className="font-mono tabular-nums text-[#111827]">
+                            {config.scrollPauseMinSec.toFixed(1)}–{config.scrollPauseMaxSec.toFixed(1)} s
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={0.4}
+                            max={20}
+                            step={0.2}
+                            value={config.scrollPauseMinSec}
+                            onChange={(e) => {
+                              const next = Math.max(0.4, Number(e.target.value) || 0.4);
+                              onChange({
+                                scrollPauseMinSec: next,
+                                scrollPauseMaxSec: Math.max(next, config.scrollPauseMaxSec),
+                                preset: 'custom',
+                              });
+                            }}
+                            className="w-full h-9 px-2.5 text-sm font-mono tabular-nums border border-[#D0D5DD] rounded-md"
+                            aria-label="Minimum pause between scrolls in seconds"
+                          />
+                          <span className="text-[#6B7280] text-xs">to</span>
+                          <input
+                            type="number"
+                            min={0.6}
+                            max={30}
+                            step={0.2}
+                            value={config.scrollPauseMaxSec}
+                            onChange={(e) =>
+                              onChange({
+                                scrollPauseMaxSec: Math.max(config.scrollPauseMinSec, Number(e.target.value) || 2),
+                                preset: 'custom',
+                              })
+                            }
+                            className="w-full h-9 px-2.5 text-sm font-mono tabular-nums border border-[#D0D5DD] rounded-md"
+                            aria-label="Maximum pause between scrolls in seconds"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 items-center">
+                      <div>
+                        <label
+                          htmlFor="max-empty-scrolls"
+                          className="block text-xs font-medium text-[#374151] mb-1.5"
+                        >
+                          Max Empty Scrolls Before Pause
+                        </label>
+                        <input
+                          id="max-empty-scrolls"
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={config.maxScrollsWithoutNewPosts}
+                          onChange={(e) =>
+                            onChange({
+                              maxScrollsWithoutNewPosts: Math.max(1, Number(e.target.value) || 1),
+                              preset: 'custom',
+                            })
+                          }
+                          className="w-full h-9 px-2.5 text-sm font-mono tabular-nums border border-[#D0D5DD] rounded-md"
+                        />
+                      </div>
+
+                      <ToggleRow
+                        label="Loop back to top at feed end"
+                        description="Smoothly returns to the top after empty scrolls"
+                        checked={config.autoScrollBackToTop}
+                        onChange={(autoScrollBackToTop) => onChange({ autoScrollBackToTop, preset: 'custom' })}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </section>
 

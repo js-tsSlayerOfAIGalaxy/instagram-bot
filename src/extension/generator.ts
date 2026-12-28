@@ -609,6 +609,35 @@ function buildContentJs(): string {
     return true;
   }
 
+  // Dedicated auto-scroll step with variable bursts, scroll-back chance, and dwell pause
+  async function autoScrollFeedStep(token) {
+    const minPx = Math.max(120, (config && config.scrollStepMinPx) || 380);
+    const maxPx = Math.max(minPx + 40, (config && config.scrollStepMaxPx) || 720);
+    const distance = sampleRange(minPx, maxPx, config ? config.gaussianJitter : true);
+
+    if (config && config.variableScrollRhythm) {
+      const bursts = Math.max(2, Math.min(5, Math.round(distance / 190)));
+      let remaining = distance;
+      for (let i = 0; i < bursts; i++) {
+        if (token !== stopToken || !running) return false;
+        const step = i === bursts - 1 ? remaining : remaining * sampleRange(0.26, 0.52, false);
+        remaining -= step;
+        window.scrollBy({ top: step, behavior: 'smooth' });
+        await sleep(sampleRange(180, 460, false), token);
+      }
+      if (Math.random() * 100 < (config.scrollBackChancePct || 0)) {
+        window.scrollBy({ top: -sampleRange(60, 150, false), behavior: 'smooth' });
+        await sleep(sampleRange(320, 760, false), token);
+      }
+    } else {
+      window.scrollBy({ top: distance, behavior: 'smooth' });
+    }
+
+    const pauseMinMs = Math.max(300, ((config && config.scrollPauseMinSec) || 2.0) * 1000);
+    const pauseMaxMs = Math.max(pauseMinMs, ((config && config.scrollPauseMaxSec) || 5.2) * 1000);
+    return idleDriftDuring(sampleRange(pauseMinMs, pauseMaxMs, true), token);
+  }
+
   // Action-block & challenge circuit breaker
   function detectActionBlock() {
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alert"], main');
@@ -702,6 +731,7 @@ function buildContentJs(): string {
     if (loopActive) return;
     loopActive = true;
     const token = ++stopToken;
+    let emptyScrollStreak = 0;
 
     while (running && token === stopToken) {
       const state = await chrome.runtime.sendMessage({ type: 'GET_STATE' }).catch(() => null);
@@ -731,11 +761,34 @@ function buildContentJs(): string {
       const candidate = articles.find((a) => !visitedArticles.has(a));
 
       if (!candidate) {
-        window.scrollBy({ top: sampleRange(420, 760), behavior: 'smooth' });
-        await sleep(sampleRange(1600, 3200), token);
+        if (!config.enableAutoScroll) {
+          await report('status', 'Auto-scroll off — waiting for visible posts', '', { status: 'running' });
+          await sleep(2500, token);
+          continue;
+        }
+
+        emptyScrollStreak += 1;
+        const limit = Math.max(1, config.maxScrollsWithoutNewPosts || 6);
+        if (emptyScrollStreak > limit) {
+          if (config.autoScrollBackToTop) {
+            emptyScrollStreak = 0;
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            await report('status', 'Reached feed end — scrolling back to top', '', { status: 'running' });
+            await sleep(sampleRange(2200, 4200), token);
+            continue;
+          }
+          running = false;
+          await report('status', \`Paused after \${limit} scrolls without new posts\`, '', { status: 'paused' });
+          await chrome.storage.local.set({ running: false });
+          break;
+        }
+
+        await report('status', \`Auto-scrolling feed (\${emptyScrollStreak}/\${limit})\`, '', { status: 'running' });
+        await autoScrollFeedStep(token);
         continue;
       }
 
+      emptyScrollStreak = 0;
       visitedArticles.add(candidate);
       const handle = extractHandle(candidate) || 'unknown';
 
@@ -914,6 +967,11 @@ function buildPopupHtml(): string {
         <input id="cursor-toggle" type="checkbox" />
       </label>
 
+      <label class="toggle-row">
+        <span>Auto-scroll through feed</span>
+        <input id="autoscroll-toggle" type="checkbox" />
+      </label>
+
       <button id="toggle-btn" class="primary-btn">Start Discovery</button>
     </section>
 
@@ -1040,6 +1098,7 @@ const minDelayInput = document.getElementById('min-delay');
 const maxDelayInput = document.getElementById('max-delay');
 const dryRunToggle = document.getElementById('dry-run-toggle');
 const cursorToggle = document.getElementById('cursor-toggle');
+const autoscrollToggle = document.getElementById('autoscroll-toggle');
 const toggleBtn = document.getElementById('toggle-btn');
 const statusLabel = document.getElementById('status-label');
 const statusDetail = document.getElementById('status-detail');
@@ -1060,6 +1119,7 @@ function render(state) {
   maxDelayInput.value = config.maxDelaySec;
   dryRunToggle.checked = dryRun;
   cursorToggle.checked = Boolean(config.simulateCursor);
+  autoscrollToggle.checked = Boolean(config.enableAutoScroll);
 
   statusLabel.textContent = running ? (dryRun ? 'Running (Dry-Run)' : 'Running') : stats.status === 'blocked' ? 'Action Block Pause' : 'Paused';
   statusDetail.textContent = stats.statusMessage || 'Ready on instagram.com';
@@ -1126,6 +1186,11 @@ cursorToggle.addEventListener('change', async () => {
   if (next) render(next);
 });
 
+autoscrollToggle.addEventListener('change', async () => {
+  const next = await chrome.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { enableAutoScroll: autoscrollToggle.checked } });
+  if (next) render(next);
+});
+
 refresh();
 setInterval(refresh, 1500);
 `;
@@ -1161,6 +1226,19 @@ function buildOptionsHtml(): string {
           <label><input id="show-cursor" type="checkbox" /> Show visible virtual cursor overlay</label>
           <label><input id="overshoot" type="checkbox" /> Enable overshoot &amp; micro-correction</label>
           <label><input id="idle-drift" type="checkbox" /> Idle pointer drift during delays</label>
+          <label><input id="enable-autoscroll" type="checkbox" /> Auto-scroll through feed</label>
+          <label><input id="scroll-top" type="checkbox" /> Scroll smoothly back to top at feed end</label>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Auto-Scroll Pacing</h2>
+        <div class="grid-2">
+          <label>Scroll Step Min (px)<input id="scroll-min-px" type="number" min="120" max="1400" /></label>
+          <label>Scroll Step Max (px)<input id="scroll-max-px" type="number" min="160" max="1800" /></label>
+          <label>Scroll Pause Min (s)<input id="scroll-pause-min" type="number" step="0.2" min="0.4" max="20" /></label>
+          <label>Scroll Pause Max (s)<input id="scroll-pause-max" type="number" step="0.2" min="0.6" max="30" /></label>
+          <label>Max Empty Scrolls Before Pause<input id="scroll-empty-limit" type="number" min="1" max="30" /></label>
         </div>
       </section>
 
@@ -1245,12 +1323,23 @@ async function load() {
   byId('show-cursor').checked = Boolean(c.showCursorOverlay);
   byId('overshoot').checked = Boolean(c.cursorOvershoot);
   byId('idle-drift').checked = Boolean(c.idleCursorDrift);
+  byId('enable-autoscroll').checked = Boolean(c.enableAutoScroll);
+  byId('scroll-top').checked = Boolean(c.autoScrollBackToTop);
+  byId('scroll-min-px').value = c.scrollStepMinPx;
+  byId('scroll-max-px').value = c.scrollStepMaxPx;
+  byId('scroll-pause-min').value = c.scrollPauseMinSec;
+  byId('scroll-pause-max').value = c.scrollPauseMaxSec;
+  byId('scroll-empty-limit').value = c.maxScrollsWithoutNewPosts;
   byId('skip-handles').value = (c.skipHandles || []).join(', ');
   byId('custom-like').value = c.customLikeSelector || '';
   byId('custom-follow').value = c.customFollowSelector || '';
 }
 
 byId('save-btn').addEventListener('click', async () => {
+  const scrollStepMinPx = Math.max(120, Number(byId('scroll-min-px').value) || 380);
+  const scrollStepMaxPx = Math.max(scrollStepMinPx, Number(byId('scroll-max-px').value) || 720);
+  const scrollPauseMinSec = Math.max(0.4, Number(byId('scroll-pause-min').value) || 2.0);
+  const scrollPauseMaxSec = Math.max(scrollPauseMinSec, Number(byId('scroll-pause-max').value) || 5.2);
   const config = {
     hoverDwellMinMs: Number(byId('hover-min').value) || 250,
     hoverDwellMaxMs: Number(byId('hover-max').value) || 700,
@@ -1261,6 +1350,13 @@ byId('save-btn').addEventListener('click', async () => {
     showCursorOverlay: byId('show-cursor').checked,
     cursorOvershoot: byId('overshoot').checked,
     idleCursorDrift: byId('idle-drift').checked,
+    enableAutoScroll: byId('enable-autoscroll').checked,
+    autoScrollBackToTop: byId('scroll-top').checked,
+    scrollStepMinPx,
+    scrollStepMaxPx,
+    scrollPauseMinSec,
+    scrollPauseMaxSec,
+    maxScrollsWithoutNewPosts: Math.max(1, Number(byId('scroll-empty-limit').value) || 6),
     skipHandles: byId('skip-handles').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
     customLikeSelector: byId('custom-like').value.trim(),
     customFollowSelector: byId('custom-follow').value.trim(),
@@ -1290,6 +1386,7 @@ Paced Instagram discovery helper built for Microsoft Edge with customizable rand
 - Delay range: \`${cfg.minDelaySec}s – ${cfg.maxDelaySec}s\` (${cfg.gaussianJitter ? 'bell-weighted jitter' : 'uniform jitter'})
 - Daily caps: \`${cfg.maxLikesPerDay} likes/day\`, \`${cfg.maxFollowsPerDay} follows/day\`
 - Curved cursor simulation: \`${cfg.simulateCursor ? 'Enabled' : 'Disabled'}\` (overshoot: \`${cfg.cursorOvershoot ? 'On' : 'Off'}\`, overlay: \`${cfg.showCursorOverlay ? 'Visible' : 'Hidden'}\`)
+- Auto-scroll feed: \`${cfg.enableAutoScroll ? 'Enabled' : 'Disabled'}\` (\`${cfg.scrollStepMinPx}–${cfg.scrollStepMaxPx}px\`, pause \`${cfg.scrollPauseMinSec}–${cfg.scrollPauseMaxSec}s\`)
 - Dry-run by default: \`${cfg.dryRunByDefault ? 'Yes' : 'No'}\`
 
 ## Install in Microsoft Edge
