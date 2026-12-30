@@ -1628,19 +1628,51 @@ function buildReadme(cfg: ExtensionConfig, target: TargetBrowser): string {
 
   return `# Cadence — ${meta.label} Extension (${meta.engine})
 
-Paced Instagram discovery helper built for ${meta.label} with customizable randomized delays, curved Bézier cursor simulation, hover dwell, auto-scroll, micro-breaks, hourly/daily safety caps, dry-run highlighting, and automatic action-block pause protection.
+Paced Instagram discovery helper built for ${meta.label} with customizable randomized delays, curved Bézier cursor simulation, hover/reading dwell, auto-scroll, hashtag-specific discovery, micro-breaks, hourly/daily safety caps, dry-run highlighting, and automatic action-block pause protection.
+
+## Supported Browsers
+| Browser | Engine | Background | Options | Min Version | Package |
+| --- | --- | --- | --- | --- | --- |
+| Microsoft Edge | Chromium MV3 | \`service_worker\` | \`options_page\` | Edge 99+ | \`cadence-edge-extension.zip\` |
+| Google Chrome | Chromium MV3 | \`service_worker\` | \`options_page\` | Chrome 99+ | \`cadence-chrome-extension.zip\` |
+| Mozilla Firefox | Gecko MV3 | \`background.scripts\` | \`options_ui\` | Firefox 121.0+ | \`cadence-firefox-addon.zip\` |
+
+All three browser builds share a unified \`ext = globalThis.browser ?? globalThis.chrome\` shim with zero leaked browser-specific globals, dual Promise/callback message handling, and valid per-target Manifest V3 manifests.
 
 ## Baked Default Settings
 - Target browser: \`${meta.label} (${meta.engine})\`
 - Mode: \`${cfg.mode}\`
 - Delay range: \`${cfg.minDelaySec}s – ${cfg.maxDelaySec}s\` (${cfg.gaussianJitter ? 'bell-weighted jitter' : 'uniform jitter'})
-- Daily caps: \`${cfg.maxLikesPerDay} likes/day\`, \`${cfg.maxFollowsPerDay} follows/day\`
-- Curved cursor simulation: \`${cfg.simulateCursor ? 'Enabled' : 'Disabled'}\` (overshoot: \`${cfg.cursorOvershoot ? 'On' : 'Off'}\`, overlay: \`${cfg.showCursorOverlay ? 'Visible' : 'Hidden'}\`)
-- Auto-scroll feed: \`${cfg.enableAutoScroll ? 'Enabled' : 'Disabled'}\` (\`${cfg.scrollStepMinPx}–${cfg.scrollStepMaxPx}px\`, pause \`${cfg.scrollPauseMinSec}–${cfg.scrollPauseMaxSec}s\`)
-- Hashtag discovery: \`${cfg.enableHashtagMode ? 'Enabled' : 'Disabled'}\` (${cfg.targetHashtags.length > 0 ? cfg.targetHashtags.map((t) => `\`#${t}\``).join(', ') : 'none'}, max \`${cfg.maxPostsPerHashtag}\` posts/tag)
+- Like → Follow offset: \`${cfg.likeToFollowOffsetMinSec}s – ${cfg.likeToFollowOffsetMaxSec}s\` (applies only after a Like in \`like_and_follow\` mode)
+- Daily caps: \`${cfg.maxLikesPerDay} likes/day\`, \`${cfg.maxFollowsPerDay} follows/day\` (\`${cfg.maxLikesPerHour}/hr\` likes, \`${cfg.maxFollowsPerHour}/hr\` follows)
+- Micro-breaks: \`${cfg.enableMicroBreaks ? `Every ${cfg.breakEveryActions} actions (${cfg.breakMinMinutes}–${cfg.breakMaxMinutes} min)` : 'Disabled'}\`
+- Active hours window: \`${cfg.enableActiveWindow ? `${String(cfg.activeStartHour).padStart(2, '0')}:00 – ${String(cfg.activeEndHour).padStart(2, '0')}:00` : 'Always active'}\`
+- Curved cursor simulation: \`${cfg.simulateCursor ? 'Enabled' : 'Disabled'}\` (intensity: \`${Math.round(cfg.cursorCurveIntensity * 100)}%\`, overshoot: \`${cfg.cursorOvershoot ? 'On' : 'Off'}\`, click offset: \`${cfg.randomClickOffset ? 'On' : 'Off'}\`, idle drift: \`${cfg.idleCursorDrift ? 'On' : 'Off'}\`, overlay: \`${cfg.showCursorOverlay ? 'Visible' : 'Hidden'}\`)
+- Dwell timing: hover \`${cfg.hoverDwellMinMs}–${cfg.hoverDwellMaxMs} ms\`, reading \`${cfg.readingDwellMinSec}–${cfg.readingDwellMaxSec} s\`, natural skip \`${cfg.naturalSkipChancePct}%\`
+- Auto-scroll feed: \`${cfg.enableAutoScroll ? 'Enabled' : 'Disabled'}\` (\`${cfg.scrollStepMinPx}–${cfg.scrollStepMaxPx} px\`, pause \`${cfg.scrollPauseMinSec}–${cfg.scrollPauseMaxSec} s\`, max empty scrolls \`${cfg.maxScrollsWithoutNewPosts}\`, loop to top: \`${cfg.autoScrollBackToTop ? 'Yes' : 'No'}\`)
+- Hashtag discovery: \`${cfg.enableHashtagMode ? 'Enabled' : 'Disabled'}\` (${cfg.targetHashtags.length > 0 ? cfg.targetHashtags.map((t) => `\`#${t}\``).join(', ') : 'none'}, max \`${cfg.maxPostsPerHashtag}\` posts/tag, mode: \`${cfg.matchHashtagInCaptionOnly ? 'caption-only filter' : '/explore/tags/ rotation'}\`)
+- Filters: skip private \`${cfg.skipPrivate ? 'Yes' : 'No'}\`, skip verified \`${cfg.skipVerified ? 'Yes' : 'No'}\`, skip already liked \`${cfg.skipAlreadyInteracted ? 'Yes' : 'No'}\`, excluded handles: ${cfg.skipHandles.length > 0 ? cfg.skipHandles.map((h) => `\`@${h}\``).join(', ') : 'none'}
+- Circuit breaker: \`${cfg.pauseOnActionBlock ? `Enabled (${cfg.pauseCooldownMinutes} min cooldown)` : 'Disabled'}\`
 - Dry-run by default: \`${cfg.dryRunByDefault ? 'Yes' : 'No'}\`
 
+## Included Features
+- **Human-like pointer paths**: Cubic Bézier trajectories, optional overshoot micro-correction, hover dwell, randomized click offsets, and subtle idle drift.
+- **Auto-scroll pacing**: Segmented smooth scrolling bursts with scroll-back re-read probability and empty-scroll pause protection.
+- **Hashtag-specific search, like & follow**: Navigates \`/explore/tags/<tag>/\`, opens post modals, engages up to the per-tag limit, closes dialogs, and rotates tags automatically (persisted via \`SET_HASHTAG_STATE\`), or filters home-feed captions directly.
+- **Action-block circuit breaker & Esc stop**: Detects warning modals immediately, latches a cooldown timer, and supports instant \`Esc\` emergency stop.
+- **Cross-browser MV3**: Tailored for Microsoft Edge, Google Chrome, and Mozilla Firefox using a unified \`ext\` WebExtension shim.
+
 ${installSteps}
+
+## Recent Changes & Fixes
+- Added hashtag-specific discovery (\`/explore/tags/<tag>/\` rotation, caption-only filter, per-tag limits, normalization).
+- Added live **Run Self-Test** diagnostics in the Cadence web simulator (scroll, cursor, like, follow/timings, hashtag match).
+- Fixed regex escaping in \`content.js\` for handle extraction and explore-tag URL parsing.
+- Fixed verified-badge SVG detection so Like/Comment SVGs are never falsely skipped.
+- Fixed Like → Follow offset pause to run only after a Like in \`like_and_follow\` mode.
+
+## Important note on browser automation
+Automated liking and following can violate Instagram's Terms of Service and may still trigger temporary action blocks regardless of delay settings. Script-dispatched pointer and mouse events always report \`event.isTrusted === false\` in the browser. Use Dry-Run mode first, keep daily caps conservative, and pause immediately if prompted by Instagram.
 
 ## Account Safety & Platform Notice
 - Automated liking and following may violate Instagram's Terms of Service and can result in temporary action blocks or account restrictions, even with conservative delays.

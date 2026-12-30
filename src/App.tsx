@@ -15,10 +15,10 @@ import {
 } from './db/downloadDb';
 import { ConfigureView } from './components/ConfigureView';
 import { SimulatorView } from './components/SimulatorView';
-import { CodeInspectorView } from './components/CodeInspectorView';
+import { ReadmeView } from './components/ReadmeView';
 import { InstallGuideView } from './components/InstallGuideView';
 
-type TabId = 'configure' | 'simulator' | 'code' | 'guide';
+type TabId = 'configure' | 'simulator' | 'readme' | 'guide';
 
 const STORAGE_KEY = 'cadence_edge_config_v1';
 const BROWSER_STORAGE_KEY = 'cadence_target_browser_v1';
@@ -28,7 +28,7 @@ const EMPTY_COUNTS: DownloadCounts = { total: 0, edge: 0, chrome: 0, firefox: 0 
 const NAV_ITEMS: { id: TabId; label: string }[] = [
   { id: 'configure', label: 'Configure' },
   { id: 'simulator', label: 'Simulator' },
-  { id: 'code', label: 'Extension Code' },
+  { id: 'readme', label: 'README' },
   { id: 'guide', label: 'Install Guide' },
 ];
 
@@ -287,8 +287,8 @@ export default function App() {
         {activeTab === 'simulator' && (
           <SimulatorView config={config} onChange={handlePatchConfig} />
         )}
-        {activeTab === 'code' && (
-          <CodeInspectorView
+        {activeTab === 'readme' && (
+          <ReadmeView
             config={config}
             targetBrowser={targetBrowser}
             onChangeBrowser={setTargetBrowser}
@@ -312,10 +312,10 @@ export default function App() {
           <div className="flex items-center gap-4">
             <button
               type="button"
-              onClick={() => setActiveTab('code')}
+              onClick={() => setActiveTab('readme')}
               className="hover:text-[#111827] transition-colors"
             >
-              Inspect Source
+              Read README
             </button>
             <button
               type="button"

@@ -237,7 +237,7 @@ export function InstallGuideView({
         </p>
         <p>
           Keep daily caps conservative, enable micro-breaks and action-block circuit breakers, avoid running multiple
-          tabs simultaneously, and inspect the generated source code in the Extension Code tab before installing.
+          tabs simultaneously, and review the full feature documentation and baked settings in the README tab before installing.
         </p>
       </div>
     </div>
