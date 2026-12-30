@@ -1,4 +1,4 @@
-import { BROWSER_META, ExtensionConfig, TargetBrowser } from './types';
+import { BROWSER_META, ExtensionConfig, PRESET_CONFIGS, TargetBrowser } from './types';
 
 export interface ExtensionFile {
   path: string;
@@ -1413,37 +1413,120 @@ function buildOptionsHtml(): string {
   <body>
     <main class="container">
       <header class="header">
-        <h1>Cadence Settings</h1>
-        <p>Fine-tune pacing, cursor simulation, skip lists, and custom selectors.</p>
+        <div>
+          <h1>Cadence Settings</h1>
+          <p>Every pacing, cursor, auto-scroll, hashtag, safety cap, and filter option is editable here and syncs live to open Instagram tabs.</p>
+        </div>
+        <div class="header-actions">
+          <button id="export-btn" type="button" class="secondary">Export JSON</button>
+          <button id="import-btn" type="button" class="secondary">Import JSON</button>
+          <input id="import-file" type="file" accept=".json,application/json" style="display:none" />
+        </div>
       </header>
 
       <section class="panel">
-        <h2>Human-Like Interaction</h2>
-        <div class="grid-2">
-          <label>Hover Dwell Min (ms)<input id="hover-min" type="number" min="50" max="3000" /></label>
-          <label>Hover Dwell Max (ms)<input id="hover-max" type="number" min="50" max="4000" /></label>
-          <label>Reading Dwell Min (s)<input id="read-min" type="number" step="0.2" min="0.5" max="20" /></label>
-          <label>Reading Dwell Max (s)<input id="read-max" type="number" step="0.2" min="0.5" max="30" /></label>
-          <label>Scroll-Back Chance (%)<input id="scroll-back" type="number" min="0" max="40" /></label>
-          <label>Natural Skip Chance (%)<input id="skip-chance" type="number" min="0" max="50" /></label>
+        <div class="panel-head">
+          <h2>Safety Preset &amp; Mode</h2>
+          <span id="preset-label" class="preset-label">Conservative</span>
         </div>
-        <div class="checks">
-          <label><input id="show-cursor" type="checkbox" /> Show visible virtual cursor overlay</label>
-          <label><input id="overshoot" type="checkbox" /> Enable overshoot &amp; micro-correction</label>
-          <label><input id="idle-drift" type="checkbox" /> Idle pointer drift during delays</label>
-          <label><input id="enable-autoscroll" type="checkbox" /> Auto-scroll through feed</label>
-          <label><input id="scroll-top" type="checkbox" /> Scroll smoothly back to top at feed end</label>
+        <div class="preset-bar">
+          <button type="button" class="preset-btn" data-preset="conservative">Conservative</button>
+          <button type="button" class="preset-btn" data-preset="balanced">Balanced</button>
+          <button type="button" class="preset-btn" data-preset="discovery">Faster Discovery</button>
+        </div>
+        <div class="grid-2" style="margin-top: 14px;">
+          <label>Discovery Mode
+            <select id="action-mode">
+              <option value="like_and_follow">Like &amp; Follow</option>
+              <option value="like_only">Like Only</option>
+              <option value="follow_only">Follow Only</option>
+            </select>
+          </label>
+          <div class="checks" style="justify-content: flex-end; padding-bottom: 6px;">
+            <label><input id="dry-run-default" type="checkbox" /> Start in Dry-Run mode (highlight only)</label>
+          </div>
         </div>
       </section>
 
       <section class="panel">
-        <h2>Auto-Scroll Pacing</h2>
+        <h2>Human-Like Interaction Behavior</h2>
+        <div class="checks" style="margin-bottom: 14px;">
+          <label><input id="simulate-cursor" type="checkbox" /> Curved Bézier mouse cursor movement</label>
+          <label><input id="show-cursor" type="checkbox" /> Show visible virtual cursor overlay</label>
+          <label><input id="overshoot" type="checkbox" /> Enable overshoot &amp; micro-correction</label>
+          <label><input id="random-click-offset" type="checkbox" /> Randomized click offset inside buttons</label>
+          <label><input id="idle-drift" type="checkbox" /> Idle pointer drift during wait intervals</label>
+          <label><input id="variable-scroll" type="checkbox" /> Variable segmented scroll rhythm</label>
+        </div>
+        <div class="slider-row">
+          <div class="slider-head">
+            <span>Curve Arc Intensity</span>
+            <span id="curve-intensity-val" class="mono">55%</span>
+          </div>
+          <input id="curve-intensity" type="range" min="10" max="100" step="1" />
+        </div>
+        <div class="grid-2" style="margin-top: 14px;">
+          <label>Hover Dwell Min (ms)<input id="hover-min" type="number" min="60" max="2500" step="20" /></label>
+          <label>Hover Dwell Max (ms)<input id="hover-max" type="number" min="80" max="4000" step="20" /></label>
+          <label>Reading Dwell Min (s)<input id="read-min" type="number" step="0.2" min="0.4" max="15" /></label>
+          <label>Reading Dwell Max (s)<input id="read-max" type="number" step="0.2" min="0.8" max="25" /></label>
+          <label>Scroll-Back Chance (%)<input id="scroll-back" type="number" min="0" max="35" /></label>
+          <label>Natural Skip Chance (%)<input id="skip-chance" type="number" min="0" max="40" /></label>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Auto-Scroll Through Feed</h2>
+        <div class="checks" style="margin-bottom: 12px;">
+          <label><input id="enable-autoscroll" type="checkbox" /> Auto-scroll through Instagram feed</label>
+          <label><input id="scroll-top" type="checkbox" /> Loop smoothly back to top at feed end</label>
+        </div>
         <div class="grid-2">
-          <label>Scroll Step Min (px)<input id="scroll-min-px" type="number" min="120" max="1400" /></label>
-          <label>Scroll Step Max (px)<input id="scroll-max-px" type="number" min="160" max="1800" /></label>
+          <label>Scroll Step Min (px)<input id="scroll-min-px" type="number" min="120" max="1400" step="20" /></label>
+          <label>Scroll Step Max (px)<input id="scroll-max-px" type="number" min="160" max="1800" step="20" /></label>
           <label>Scroll Pause Min (s)<input id="scroll-pause-min" type="number" step="0.2" min="0.4" max="20" /></label>
           <label>Scroll Pause Max (s)<input id="scroll-pause-max" type="number" step="0.2" min="0.6" max="30" /></label>
           <label>Max Empty Scrolls Before Pause<input id="scroll-empty-limit" type="number" min="1" max="30" /></label>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Delays, Cooldowns &amp; Safety Caps</h2>
+        <div class="grid-2">
+          <label>Min Delay Between Profiles (s)<input id="min-delay-sec" type="number" min="4" max="120" /></label>
+          <label>Max Delay Between Profiles (s)<input id="max-delay-sec" type="number" min="6" max="180" /></label>
+          <label>Like → Follow Offset Min (s)<input id="offset-min-sec" type="number" min="1" max="60" /></label>
+          <label>Like → Follow Offset Max (s)<input id="offset-max-sec" type="number" min="1" max="90" /></label>
+        </div>
+        <div class="checks" style="margin-bottom: 12px;">
+          <label><input id="gaussian-jitter" type="checkbox" /> Bell-weighted (Gaussian) jitter</label>
+          <label><input id="enable-breaks" type="checkbox" /> Enable automatic micro-breaks</label>
+        </div>
+        <div class="grid-3">
+          <label>Break Every (actions)<input id="break-every" type="number" min="1" max="100" /></label>
+          <label>Break Min (min)<input id="break-min-min" type="number" min="1" max="60" /></label>
+          <label>Break Max (min)<input id="break-max-min" type="number" min="1" max="120" /></label>
+        </div>
+        <div class="grid-4" style="margin-top: 12px;">
+          <label>Likes / hr<input id="max-likes-hr" type="number" min="1" max="100" /></label>
+          <label>Likes / day<input id="max-likes-day" type="number" min="1" max="500" /></label>
+          <label>Follows / hr<input id="max-follows-hr" type="number" min="1" max="60" /></label>
+          <label>Follows / day<input id="max-follows-day" type="number" min="1" max="300" /></label>
+        </div>
+        <div class="divider"></div>
+        <div class="checks" style="margin-bottom: 10px;">
+          <label><input id="enable-active-window" type="checkbox" /> Restrict to active hours window (local time)</label>
+        </div>
+        <div class="grid-2">
+          <label>Active Start Hour (0–23)<input id="active-start-hour" type="number" min="0" max="23" /></label>
+          <label>Active End Hour (0–23)<input id="active-end-hour" type="number" min="0" max="23" /></label>
+        </div>
+        <div class="divider"></div>
+        <div class="checks" style="margin-bottom: 10px;">
+          <label><input id="pause-on-block" type="checkbox" /> Enable action-block circuit breaker</label>
+        </div>
+        <div class="grid-2">
+          <label>Circuit-Breaker Cooldown (min)<input id="cooldown-min" type="number" min="5" max="1440" /></label>
         </div>
       </section>
 
@@ -1460,17 +1543,24 @@ function buildOptionsHtml(): string {
       </section>
 
       <section class="panel">
-        <h2>Skip List &amp; Selector Overrides</h2>
-        <label>Skip Handles (comma-separated)<textarea id="skip-handles" rows="3"></textarea></label>
-        <div class="grid-2">
+        <h2>Filters, Skip List &amp; Selector Overrides</h2>
+        <div class="checks-row" style="margin-bottom: 12px;">
+          <label><input id="skip-private" type="checkbox" /> Skip private accounts</label>
+          <label><input id="skip-verified" type="checkbox" /> Skip verified accounts</label>
+          <label><input id="skip-liked" type="checkbox" /> Skip already-liked posts</label>
+        </div>
+        <label>Excluded Handles (comma-separated)<textarea id="skip-handles" rows="3" placeholder="instagram, creators"></textarea></label>
+        <div class="grid-2" style="margin-top: 12px;">
           <label>Custom Like CSS Selector<input id="custom-like" type="text" placeholder="Optional override" /></label>
           <label>Custom Follow CSS Selector<input id="custom-follow" type="text" placeholder="Optional override" /></label>
         </div>
       </section>
 
-      <div class="actions">
-        <button id="save-btn" class="primary">Save Settings</button>
-        <button id="reset-btn" class="secondary">Reset Daily Counters</button>
+      <div class="sticky-actions">
+        <div class="actions">
+          <button id="save-btn" type="button" class="primary">Save Settings</button>
+          <button id="reset-btn" type="button" class="secondary">Reset Daily Counters</button>
+        </div>
         <span id="saved-msg" class="saved-msg"></span>
       </div>
     </main>
@@ -1481,35 +1571,91 @@ function buildOptionsHtml(): string {
 }
 
 function buildOptionsCss(): string {
-  return `body {
+  return `* { box-sizing: border-box; }
+body {
   margin: 0;
   background: #F7F8FA;
   color: #111827;
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 14px;
 }
-.container { max-width: 720px; margin: 40px auto; padding: 0 20px; }
-.header h1 { margin: 0 0 6px; font-size: 24px; }
-.header p { margin: 0 0 24px; color: #4B5563; }
+.container { max-width: 780px; margin: 36px auto 60px; padding: 0 20px; }
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 22px;
+}
+.header h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: -0.02em; }
+.header p { margin: 0; color: #4B5563; max-width: 500px; line-height: 1.45; }
+.header-actions { display: flex; gap: 8px; }
 .panel {
   background: #FFFFFF;
   border: 1px solid #E4E7EC;
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 20px;
   margin-bottom: 16px;
 }
-.panel h2 { margin: 0 0 14px; font-size: 15px; }
-.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.panel h2 { margin: 0 0 12px; font-size: 15px; }
+.panel-head h2 { margin: 0; }
+.preset-label { font-size: 12px; font-weight: 600; color: #0F62FE; }
+.preset-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 4px;
+  background: #F2F4F7;
+  border-radius: 8px;
+}
+.preset-btn {
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: #4B5563;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 6px;
+}
+.preset-btn.active { background: #FFFFFF; color: #111827; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+@media (max-width: 640px) {
+  .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr 1fr; }
+}
 label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #374151; font-weight: 500; }
-input[type="number"], input[type="text"], textarea {
+input[type="number"], input[type="text"], select, textarea {
   padding: 8px 10px;
   border: 1px solid #D0D5DD;
   border-radius: 6px;
   font-size: 13px;
   color: #111827;
+  background: #FFFFFF;
 }
+input[type="range"] { width: 100%; accent-color: #0F62FE; }
+.slider-row { margin-top: 6px; }
+.slider-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 500; color: #374151; margin-bottom: 4px; }
+.mono { font-family: ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; }
 .checks { display: flex; flex-direction: column; gap: 8px; }
-.checks label { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; }
+.checks-row { display: flex; flex-wrap: wrap; gap: 18px; }
+.checks label, .checks-row label { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; cursor: pointer; }
+.divider { height: 1px; background: #ECEEF2; margin: 14px 0; }
+.sticky-actions {
+  position: sticky;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid #E4E7EC;
+  border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
 .actions { display: flex; align-items: center; gap: 10px; }
 button {
   padding: 9px 16px;
@@ -1519,28 +1665,64 @@ button {
   cursor: pointer;
 }
 .primary { background: #0F62FE; color: #FFFFFF; border: none; }
+.primary:hover { background: #0353E9; }
 .secondary { background: #FFFFFF; color: #374151; border: 1px solid #D0D5DD; }
+.secondary:hover { background: #F9FAFB; }
 .saved-msg { font-size: 12px; color: #15803D; font-weight: 500; }
 `;
 }
 
 function buildOptionsJs(): string {
+  const serializedPresets = JSON.stringify(PRESET_CONFIGS, null, 2);
   return `const ext = typeof globalThis.browser !== 'undefined' ? globalThis.browser : globalThis.chrome;
 const byId = (id) => document.getElementById(id);
 
-async function load() {
-  const state = await ext.runtime.sendMessage({ type: 'GET_STATE' });
-  if (!state) return;
-  const c = state.config;
+const PRESETS = ${serializedPresets};
+const PRESET_NAMES = {
+  conservative: 'Conservative',
+  balanced: 'Balanced',
+  discovery: 'Faster Discovery',
+  custom: 'Custom',
+};
+
+let currentPreset = 'conservative';
+
+function showMessage(text) {
+  const el = byId('saved-msg');
+  el.textContent = text;
+  setTimeout(() => { if (el.textContent === text) el.textContent = ''; }, 2600);
+}
+
+function setPresetUi(preset) {
+  currentPreset = preset || 'custom';
+  byId('preset-label').textContent = PRESET_NAMES[currentPreset] || 'Custom';
+  document.querySelectorAll('.preset-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.preset === currentPreset);
+  });
+}
+
+function populateForm(c) {
+  setPresetUi(c.preset || 'custom');
+  byId('action-mode').value = c.mode || 'like_and_follow';
+  byId('dry-run-default').checked = Boolean(c.dryRunByDefault);
+
+  byId('simulate-cursor').checked = Boolean(c.simulateCursor);
+  byId('show-cursor').checked = Boolean(c.showCursorOverlay);
+  const intensityPct = Math.round((typeof c.cursorCurveIntensity === 'number' ? c.cursorCurveIntensity : 0.55) * 100);
+  byId('curve-intensity').value = intensityPct;
+  byId('curve-intensity-val').textContent = \`\${intensityPct}%\`;
+  byId('overshoot').checked = Boolean(c.cursorOvershoot);
+  byId('random-click-offset').checked = Boolean(c.randomClickOffset);
+  byId('idle-drift').checked = Boolean(c.idleCursorDrift);
+  byId('variable-scroll').checked = Boolean(c.variableScrollRhythm);
+
   byId('hover-min').value = c.hoverDwellMinMs;
   byId('hover-max').value = c.hoverDwellMaxMs;
   byId('read-min').value = c.readingDwellMinSec;
   byId('read-max').value = c.readingDwellMaxSec;
   byId('scroll-back').value = c.scrollBackChancePct;
   byId('skip-chance').value = c.naturalSkipChancePct;
-  byId('show-cursor').checked = Boolean(c.showCursorOverlay);
-  byId('overshoot').checked = Boolean(c.cursorOvershoot);
-  byId('idle-drift').checked = Boolean(c.idleCursorDrift);
+
   byId('enable-autoscroll').checked = Boolean(c.enableAutoScroll);
   byId('scroll-top').checked = Boolean(c.autoScrollBackToTop);
   byId('scroll-min-px').value = c.scrollStepMinPx;
@@ -1548,57 +1730,190 @@ async function load() {
   byId('scroll-pause-min').value = c.scrollPauseMinSec;
   byId('scroll-pause-max').value = c.scrollPauseMaxSec;
   byId('scroll-empty-limit').value = c.maxScrollsWithoutNewPosts;
+
+  byId('min-delay-sec').value = c.minDelaySec;
+  byId('max-delay-sec').value = c.maxDelaySec;
+  byId('offset-min-sec').value = c.likeToFollowOffsetMinSec;
+  byId('offset-max-sec').value = c.likeToFollowOffsetMaxSec;
+  byId('gaussian-jitter').checked = Boolean(c.gaussianJitter);
+  byId('enable-breaks').checked = Boolean(c.enableMicroBreaks);
+  byId('break-every').value = c.breakEveryActions;
+  byId('break-min-min').value = c.breakMinMinutes;
+  byId('break-max-min').value = c.breakMaxMinutes;
+  byId('max-likes-hr').value = c.maxLikesPerHour;
+  byId('max-likes-day').value = c.maxLikesPerDay;
+  byId('max-follows-hr').value = c.maxFollowsPerHour;
+  byId('max-follows-day').value = c.maxFollowsPerDay;
+  byId('enable-active-window').checked = Boolean(c.enableActiveWindow);
+  byId('active-start-hour').value = c.activeStartHour;
+  byId('active-end-hour').value = c.activeEndHour;
+  byId('pause-on-block').checked = Boolean(c.pauseOnActionBlock);
+  byId('cooldown-min').value = c.pauseCooldownMinutes;
+
   byId('enable-hashtag').checked = Boolean(c.enableHashtagMode);
   byId('hashtag-caption-only').checked = Boolean(c.matchHashtagInCaptionOnly);
   byId('target-hashtags').value = (c.targetHashtags || []).join(', ');
   byId('max-posts-hashtag').value = c.maxPostsPerHashtag || 6;
+
+  byId('skip-private').checked = Boolean(c.skipPrivate);
+  byId('skip-verified').checked = Boolean(c.skipVerified);
+  byId('skip-liked').checked = Boolean(c.skipAlreadyInteracted);
   byId('skip-handles').value = (c.skipHandles || []).join(', ');
   byId('custom-like').value = c.customLikeSelector || '';
   byId('custom-follow').value = c.customFollowSelector || '';
 }
 
-byId('save-btn').addEventListener('click', async () => {
+function collectConfig() {
+  const minDelaySec = Math.max(4, Number(byId('min-delay-sec').value) || 16);
+  const maxDelaySec = Math.max(minDelaySec, Number(byId('max-delay-sec').value) || 34);
+  const offsetMin = Math.max(1, Number(byId('offset-min-sec').value) || 3);
+  const offsetMax = Math.max(offsetMin, Number(byId('offset-max-sec').value) || 9);
+  const hoverMin = Math.max(60, Number(byId('hover-min').value) || 220);
+  const hoverMax = Math.max(hoverMin, Number(byId('hover-max').value) || 600);
+  const readMin = Math.max(0.4, Number(byId('read-min').value) || 1.5);
+  const readMax = Math.max(readMin, Number(byId('read-max').value) || 4.5);
+  const breakMin = Math.max(1, Number(byId('break-min-min').value) || 4);
+  const breakMax = Math.max(breakMin, Number(byId('break-max-min').value) || 9);
   const scrollStepMinPx = Math.max(120, Number(byId('scroll-min-px').value) || 380);
   const scrollStepMaxPx = Math.max(scrollStepMinPx, Number(byId('scroll-max-px').value) || 720);
   const scrollPauseMinSec = Math.max(0.4, Number(byId('scroll-pause-min').value) || 2.0);
   const scrollPauseMaxSec = Math.max(scrollPauseMinSec, Number(byId('scroll-pause-max').value) || 5.2);
-  const config = {
-    hoverDwellMinMs: Number(byId('hover-min').value) || 250,
-    hoverDwellMaxMs: Number(byId('hover-max').value) || 700,
-    readingDwellMinSec: Number(byId('read-min').value) || 2,
-    readingDwellMaxSec: Number(byId('read-max').value) || 5,
-    scrollBackChancePct: Number(byId('scroll-back').value) || 0,
-    naturalSkipChancePct: Number(byId('skip-chance').value) || 0,
-    showCursorOverlay: byId('show-cursor').checked,
-    cursorOvershoot: byId('overshoot').checked,
-    idleCursorDrift: byId('idle-drift').checked,
-    enableAutoScroll: byId('enable-autoscroll').checked,
-    autoScrollBackToTop: byId('scroll-top').checked,
-    scrollStepMinPx,
-    scrollStepMaxPx,
-    scrollPauseMinSec,
-    scrollPauseMaxSec,
-    maxScrollsWithoutNewPosts: Math.max(1, Number(byId('scroll-empty-limit').value) || 6),
+
+  return {
+    preset: currentPreset,
+    mode: byId('action-mode').value,
+    dryRunByDefault: byId('dry-run-default').checked,
+
+    minDelaySec,
+    maxDelaySec,
+    gaussianJitter: byId('gaussian-jitter').checked,
+    likeToFollowOffsetMinSec: offsetMin,
+    likeToFollowOffsetMaxSec: offsetMax,
+
+    enableMicroBreaks: byId('enable-breaks').checked,
+    breakEveryActions: Math.max(1, Number(byId('break-every').value) || 8),
+    breakMinMinutes: breakMin,
+    breakMaxMinutes: breakMax,
+
+    maxLikesPerHour: Math.max(1, Number(byId('max-likes-hr').value) || 18),
+    maxLikesPerDay: Math.max(1, Number(byId('max-likes-day').value) || 90),
+    maxFollowsPerHour: Math.max(1, Number(byId('max-follows-hr').value) || 10),
+    maxFollowsPerDay: Math.max(1, Number(byId('max-follows-day').value) || 45),
+
+    enableActiveWindow: byId('enable-active-window').checked,
+    activeStartHour: Math.min(23, Math.max(0, Number(byId('active-start-hour').value) || 0)),
+    activeEndHour: Math.min(23, Math.max(0, Number(byId('active-end-hour').value) || 0)),
+
+    skipPrivate: byId('skip-private').checked,
+    skipVerified: byId('skip-verified').checked,
+    skipAlreadyInteracted: byId('skip-liked').checked,
+    skipHandles: byId('skip-handles').value
+      .split(',')
+      .map((s) => s.trim().replace(/^@+/, '').toLowerCase())
+      .filter(Boolean),
+
     enableHashtagMode: byId('enable-hashtag').checked,
     matchHashtagInCaptionOnly: byId('hashtag-caption-only').checked,
     targetHashtags: byId('target-hashtags').value
       .split(',')
       .map((s) => s.trim().replace(/^#+/, '').toLowerCase().replace(/[^a-z0-9_]/g, ''))
       .filter(Boolean),
-    maxPostsPerHashtag: Math.max(1, Number(byId('max-posts-hashtag').value) || 6),
-    skipHandles: byId('skip-handles').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    maxPostsPerHashtag: Math.max(1, Math.min(50, Number(byId('max-posts-hashtag').value) || 6)),
+
+    simulateCursor: byId('simulate-cursor').checked,
+    showCursorOverlay: byId('show-cursor').checked,
+    cursorCurveIntensity: Math.min(1, Math.max(0.1, (Number(byId('curve-intensity').value) || 55) / 100)),
+    cursorOvershoot: byId('overshoot').checked,
+    randomClickOffset: byId('random-click-offset').checked,
+    hoverDwellMinMs: hoverMin,
+    hoverDwellMaxMs: hoverMax,
+    idleCursorDrift: byId('idle-drift').checked,
+    readingDwellMinSec: readMin,
+    readingDwellMaxSec: readMax,
+    variableScrollRhythm: byId('variable-scroll').checked,
+    scrollBackChancePct: Math.min(35, Math.max(0, Number(byId('scroll-back').value) || 0)),
+    naturalSkipChancePct: Math.min(40, Math.max(0, Number(byId('skip-chance').value) || 0)),
+
+    enableAutoScroll: byId('enable-autoscroll').checked,
+    scrollStepMinPx,
+    scrollStepMaxPx,
+    scrollPauseMinSec,
+    scrollPauseMaxSec,
+    maxScrollsWithoutNewPosts: Math.max(1, Number(byId('scroll-empty-limit').value) || 6),
+    autoScrollBackToTop: byId('scroll-top').checked,
+
+    pauseOnActionBlock: byId('pause-on-block').checked,
+    pauseCooldownMinutes: Math.max(5, Number(byId('cooldown-min').value) || 120),
+
     customLikeSelector: byId('custom-like').value.trim(),
     customFollowSelector: byId('custom-follow').value.trim(),
   };
+}
+
+async function load() {
+  const state = await ext.runtime.sendMessage({ type: 'GET_STATE' });
+  if (state && state.config) populateForm(state.config);
+}
+
+byId('curve-intensity').addEventListener('input', () => {
+  byId('curve-intensity-val').textContent = \`\${byId('curve-intensity').value}%\`;
+  setPresetUi('custom');
+});
+
+document.querySelectorAll('.preset-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const id = btn.dataset.preset;
+    const presetPatch = PRESETS[id];
+    if (!presetPatch) return;
+    populateForm({ ...collectConfig(), ...presetPatch, preset: id });
+    showMessage(\`Preset loaded: \${PRESET_NAMES[id]} — click Save Settings to apply\`);
+  });
+});
+
+document.querySelectorAll('input, select, textarea').forEach((el) => {
+  if (el.id === 'import-file' || el.id === 'curve-intensity') return;
+  el.addEventListener('change', () => setPresetUi('custom'));
+});
+
+byId('save-btn').addEventListener('click', async () => {
+  const config = collectConfig();
   await ext.runtime.sendMessage({ type: 'UPDATE_CONFIG', config });
-  byId('saved-msg').textContent = 'Settings saved';
-  setTimeout(() => { byId('saved-msg').textContent = ''; }, 2400);
+  showMessage('All settings saved and synced');
 });
 
 byId('reset-btn').addEventListener('click', async () => {
   await ext.runtime.sendMessage({ type: 'RESET_STATS' });
-  byId('saved-msg').textContent = 'Daily counters reset';
-  setTimeout(() => { byId('saved-msg').textContent = ''; }, 2400);
+  showMessage('Daily counters reset');
+});
+
+byId('export-btn').addEventListener('click', () => {
+  const config = collectConfig();
+  const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'cadence-config.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+});
+
+byId('import-btn').addEventListener('click', () => byId('import-file').click());
+
+byId('import-file').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const merged = { ...collectConfig(), ...parsed };
+    populateForm(merged);
+    await ext.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: merged });
+    showMessage('Config imported and saved');
+  } catch {
+    showMessage('Invalid JSON file');
+  }
+  e.target.value = '';
 });
 
 load();
@@ -1659,12 +1974,14 @@ All three browser builds share a unified \`ext = globalThis.browser ?? globalThi
 - **Human-like pointer paths**: Cubic Bézier trajectories, optional overshoot micro-correction, hover dwell, randomized click offsets, and subtle idle drift.
 - **Auto-scroll pacing**: Segmented smooth scrolling bursts with scroll-back re-read probability and empty-scroll pause protection.
 - **Hashtag-specific search, like & follow**: Navigates \`/explore/tags/<tag>/\`, opens post modals, engages up to the per-tag limit, closes dialogs, and rotates tags automatically (persisted via \`SET_HASHTAG_STATE\`), or filters home-feed captions directly.
+- **Full in-extension settings**: Every option (presets, mode, delays, jitter, Like → Follow offset, micro-breaks, hourly/daily caps, active hours, circuit breaker, human-like cursor/dwell/scroll, auto-scroll, hashtag discovery, skip filters, excluded handles, custom CSS selectors, plus JSON export/import) is editable directly in the extension's Options page after installing.
 - **Action-block circuit breaker & Esc stop**: Detects warning modals immediately, latches a cooldown timer, and supports instant \`Esc\` emergency stop.
 - **Cross-browser MV3**: Tailored for Microsoft Edge, Google Chrome, and Mozilla Firefox using a unified \`ext\` WebExtension shim.
 
 ${installSteps}
 
 ## Recent Changes & Fixes
+- Added full settings parity to the extension's Options page (all configuration fields, safety presets, and JSON config export/import).
 - Added hashtag-specific discovery (\`/explore/tags/<tag>/\` rotation, caption-only filter, per-tag limits, normalization).
 - Added live **Run Self-Test** diagnostics in the Cadence web simulator (scroll, cursor, like, follow/timings, hashtag match).
 - Fixed regex escaping in \`content.js\` for handle extraction and explore-tag URL parsing.

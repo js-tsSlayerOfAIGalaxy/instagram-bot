@@ -105,6 +105,7 @@ Cross-browser compatibility guarantees:
 - Fixed duplicate React log key IDs in the Simulator by generating IDs outside the `setLogs` updater callback.
 - Fixed an extra Like → Follow offset pause that previously fired even in **Follow Only** mode.
 - Synced manual Like/Follow button clicks in the Simulator with the displayed daily counters.
+- Exposed every single configuration option—presets, delays, jitter, Like → Follow offset, micro-breaks, hourly/daily caps, active hours, circuit breaker, human-like cursor/dwell/scroll, auto-scroll, hashtag discovery, skip filters, excluded handles, custom CSS selectors, plus JSON export/import—directly inside the installed extension's **Options** page across Edge, Chrome, and Firefox.
 
 ## Important note on browser automation
 Automated liking and following can violate Instagram's Terms of Service and may still trigger temporary action blocks regardless of delay settings. Script-dispatched pointer and mouse events always report `event.isTrusted === false` in the browser. Use Dry-Run mode first, keep daily caps conservative, and pause immediately if prompted by Instagram.

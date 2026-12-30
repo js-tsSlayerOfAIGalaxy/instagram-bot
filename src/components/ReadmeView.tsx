@@ -410,6 +410,7 @@ export function ReadmeView({ config, targetBrowser, onChangeBrowser }: ReadmeVie
           <section className="bg-white border border-[#E4E7EC] rounded-xl p-5 sm:p-6">
             <h2 className="text-[15px] font-semibold text-[#111827] mb-3">Recent Changes &amp; Fixes</h2>
             <ul className="space-y-1.5 text-[13.5px] text-[#374151] list-disc pl-5">
+              <li>Exposed every configuration option, preset switcher, and JSON import/export directly inside the extension&apos;s Options page after installing.</li>
               <li>Replaced the Extension Code tab with this live README and Feature Reference view.</li>
               <li>Added hashtag-specific search, caption matching, explore-tag rotation, and per-tag limits.</li>
               <li>Added the Simulator&apos;s live <strong>Run Self-Test</strong> diagnostic suite.</li>
