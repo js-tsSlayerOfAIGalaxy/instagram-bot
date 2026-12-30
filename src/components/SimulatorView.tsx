@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Heart, RotateCcw, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Heart, PlayCircle, RotateCcw, Search, ShieldAlert, XCircle } from 'lucide-react';
 import {
   ExtensionConfig,
   Point,
   buildHumanCursorPath,
+  extractHashtagsFromText,
+  normalizeHashtag,
   sampleDelay,
 } from '../extension/types';
 import { OfflineAccountPanel, OfflineProfile } from './OfflineAccountPanel';
@@ -18,6 +20,7 @@ interface MockPost {
   handle: string;
   location: string;
   caption: string;
+  hashtags: string[];
   image: string;
   fallbackTone: string;
   verified?: boolean;
@@ -32,6 +35,13 @@ interface SimLog {
   time: string;
   kind: 'like' | 'follow' | 'skip' | 'cursor' | 'block' | 'info';
   text: string;
+}
+
+interface SelfTestItem {
+  id: string;
+  label: string;
+  status: 'pass' | 'fail';
+  detail: string;
 }
 
 interface PersistedOfflineSession {
@@ -65,7 +75,8 @@ const INITIAL_POSTS: MockPost[] = [
     id: 'p1',
     handle: 'concrete.forms',
     location: 'Copenhagen',
-    caption: 'Early shadow geometry across the courtyard annex before opening.',
+    caption: 'Early shadow geometry across the courtyard annex before opening. #architecture #minimalism #concrete',
+    hashtags: ['architecture', 'minimalism', 'concrete'],
     image: DEFAULT_IMAGES[0],
     fallbackTone: FALLBACK_TONES[0],
     liked: false,
@@ -75,7 +86,8 @@ const INITIAL_POSTS: MockPost[] = [
     id: 'p2',
     handle: 'kiln.and.oak',
     location: 'Portland, OR',
-    caption: 'First unloading of the winter stoneware batch — speckled ash glaze.',
+    caption: 'First unloading of the winter stoneware batch — speckled ash glaze. #ceramics #stoneware #handmade',
+    hashtags: ['ceramics', 'stoneware', 'handmade'],
     image: DEFAULT_IMAGES[1],
     fallbackTone: FALLBACK_TONES[1],
     liked: false,
@@ -85,7 +97,8 @@ const INITIAL_POSTS: MockPost[] = [
     id: 'p3',
     handle: 'pacific.fieldnotes',
     location: 'Olympic Coast',
-    caption: 'Low tide mist lifting over basalt stacks at 06:40.',
+    caption: 'Low tide mist lifting over basalt stacks at 06:40. #coastal #landscape #pnw',
+    hashtags: ['coastal', 'landscape', 'pnw'],
     image: DEFAULT_IMAGES[2],
     fallbackTone: FALLBACK_TONES[2],
     verified: true,
@@ -96,7 +109,8 @@ const INITIAL_POSTS: MockPost[] = [
     id: 'p4',
     handle: 'drafting.table',
     location: 'Edinburgh',
-    caption: 'Slow Sunday layout notes, 35mm roll packed for the week.',
+    caption: 'Slow Sunday layout notes, 35mm roll packed for the week. #filmphotography #analog #desk',
+    hashtags: ['filmphotography', 'analog', 'desk'],
     image: DEFAULT_IMAGES[3],
     fallbackTone: FALLBACK_TONES[3],
     liked: false,
@@ -176,21 +190,30 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
   );
   const [logs, setLogs] = useState<SimLog[]>(initialSession.logs);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [activeHashtagFilter, setActiveHashtagFilter] = useState<string>('');
+  const [hashtagQuery, setHashtagQuery] = useState<string>('');
+  const [testing, setTesting] = useState(false);
+  const [testResults, setTestResults] = useState<SelfTestItem[] | null>(null);
 
   // Build visible discovery posts from imported custom handles (if any) or sample editorial posts
-  const posts = useMemo<MockPost[]>(() => {
+  const allPosts = useMemo<MockPost[]>(() => {
     const uniqueHandles = Array.from(new Set(profile.customQueueHandles)).slice(0, 12);
-    const customPosts: MockPost[] = uniqueHandles.map((h, i) => ({
-      id: `custom_${h}`,
-      handle: h,
-      location: 'Imported offline queue',
-      caption: `Local offline profile snapshot for @${h}. Ready for Dry-Run or paced simulation.`,
-      image: DEFAULT_IMAGES[i % DEFAULT_IMAGES.length],
-      fallbackTone: FALLBACK_TONES[i % FALLBACK_TONES.length],
-      liked: likedHandles.includes(h),
-      followed: followedHandles.includes(h),
-      highlighted: highlightedMap[`custom_${h}`] || null,
-    }));
+    const defaultPool = config.targetHashtags.length > 0 ? config.targetHashtags : ['discovery'];
+    const customPosts: MockPost[] = uniqueHandles.map((h, i) => {
+      const assignedTag = defaultPool[i % defaultPool.length];
+      return {
+        id: `custom_${h}`,
+        handle: h,
+        location: 'Imported offline queue',
+        caption: `Local offline profile snapshot for @${h}. Ready for Dry-Run or paced simulation. #${assignedTag}`,
+        hashtags: [assignedTag],
+        image: DEFAULT_IMAGES[i % DEFAULT_IMAGES.length],
+        fallbackTone: FALLBACK_TONES[i % FALLBACK_TONES.length],
+        liked: likedHandles.includes(h),
+        followed: followedHandles.includes(h),
+        highlighted: highlightedMap[`custom_${h}`] || null,
+      };
+    });
 
     if (customPosts.length > 0) return customPosts;
 
@@ -200,7 +223,25 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
       followed: followedHandles.includes(p.handle),
       highlighted: highlightedMap[p.id] || null,
     }));
-  }, [profile.customQueueHandles, likedHandles, followedHandles, highlightedMap]);
+  }, [profile.customQueueHandles, config.targetHashtags, likedHandles, followedHandles, highlightedMap]);
+
+  const availableHashtags = useMemo(() => {
+    const set = new Set<string>();
+    config.targetHashtags.forEach((t) => {
+      const norm = normalizeHashtag(t);
+      if (norm) set.add(norm);
+    });
+    allPosts.forEach((p) => p.hashtags.forEach((t) => set.add(t)));
+    return Array.from(set);
+  }, [config.targetHashtags, allPosts]);
+
+  const posts = useMemo(() => {
+    const cleanFilter = normalizeHashtag(activeHashtagFilter);
+    if (!cleanFilter) return allPosts;
+    return allPosts.filter(
+      (p) => p.hashtags.includes(cleanFilter) || extractHashtagsFromText(p.caption).includes(cleanFilter)
+    );
+  }, [allPosts, activeHashtagFilter]);
 
   // Persist offline session state across reloads
   useEffect(() => {
@@ -468,14 +509,34 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
     pushLog('info', dryRun ? `Started offline dry-run${who}` : `Started offline session${who}`);
 
     while (token === runTokenRef.current) {
-      if (posts.length === 0) break;
-      const idx = nextIndexRef.current % posts.length;
+      const feedQueue = allPosts;
+      if (feedQueue.length === 0) break;
+      const idx = nextIndexRef.current % feedQueue.length;
       nextIndexRef.current += 1;
-      const post = posts[idx];
+      const post = feedQueue[idx];
       const lower = post.handle.toLowerCase();
 
+      // Active hashtag search / filter check
+      const cleanFilter = normalizeHashtag(activeHashtagFilter);
+      const targetTags = cleanFilter
+        ? [cleanFilter]
+        : config.enableHashtagMode
+          ? config.targetHashtags.map(normalizeHashtag).filter(Boolean)
+          : [];
+      if (targetTags.length > 0) {
+        const postTags = Array.from(new Set([...post.hashtags, ...extractHashtagsFromText(post.caption)]));
+        const matched = targetTags.find((tag) => postTags.includes(tag));
+        if (!matched) {
+          setSkippedCount((n) => n + 1);
+          pushLog('skip', `Skipped @${post.handle} (no match for ${targetTags.map((t) => `#${t}`).join(', ')})`);
+          await sleepCancellable(350, token);
+          continue;
+        }
+        setStatusText(`Matched #${matched} on @${post.handle}`);
+      }
+
       // Auto-scroll viewport smoothly to next post before inspecting or clicking
-      if (config.enableAutoScroll) {
+      if (config.enableAutoScroll && posts.some((p) => p.id === post.id)) {
         setStatusText(`Auto-scrolling to @${post.handle}`);
         const scrolled = await scrollFeedToPost(post.id, token, speedScale);
         if (!scrolled) break;
@@ -526,6 +587,7 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
       }
 
       // 3. Like step
+      let didLike = false;
       if (config.mode === 'like_only' || config.mode === 'like_and_follow') {
         const likeBtn = likeRefs.current[post.id];
         const pt = getRelativePoint(likeBtn);
@@ -543,19 +605,22 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
             setLikedHandles((prev) => (prev.includes(post.handle) ? prev : [...prev, post.handle]));
             setLikesCount((n) => n + 1);
           }
+          didLike = true;
           pushLog('like', dryRun ? `Dry-run highlighted Like on @${post.handle}` : `Liked post by @${post.handle}`);
         }
       }
 
-      // 4. Offset pause + Follow step
+      // 4. Offset pause (only after a Like) + Follow step
       if (config.mode === 'follow_only' || config.mode === 'like_and_follow') {
-        const offsetMs =
-          sampleDelay(
-            config.likeToFollowOffsetMinSec * 1000,
-            config.likeToFollowOffsetMaxSec * 1000,
-            config.gaussianJitter
-          ) / speedScale;
-        await sleepCancellable(Math.max(180, offsetMs), token);
+        if (didLike) {
+          const offsetMs =
+            sampleDelay(
+              config.likeToFollowOffsetMinSec * 1000,
+              config.likeToFollowOffsetMaxSec * 1000,
+              config.gaussianJitter
+            ) / speedScale;
+          await sleepCancellable(Math.max(180, offsetMs), token);
+        }
 
         const followBtn = followRefs.current[post.id];
         const pt = getRelativePoint(followBtn);
@@ -607,6 +672,8 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
       setHighlightedMap((prev) => ({ ...prev, [post.id]: null }));
     }
   }, [
+    activeHashtagFilter,
+    allPosts,
     animateCursorTo,
     config,
     dryRun,
@@ -626,6 +693,154 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
     };
   }, []);
 
+  const runSelfTest = useCallback(async () => {
+    if (running || testing) return;
+    setTesting(true);
+    setBlockedModal(false);
+    setStatusText('Running end-to-end self-test…');
+    const token = ++runTokenRef.current;
+    const results: SelfTestItem[] = [];
+
+    const vp = scrollViewportRef.current;
+    const firstPost = posts[0] || allPosts[0];
+
+    // 1. Scroll check
+    if (vp) {
+      const startScroll = vp.scrollTop;
+      const targetStep = Math.min(260, Math.max(120, vp.scrollHeight - vp.clientHeight));
+      vp.scrollTop = startScroll + (startScroll > 80 ? -targetStep : targetStep);
+      await sleepCancellable(120, token);
+      const delta = Math.abs(vp.scrollTop - startScroll);
+      updateScrollPercent();
+      vp.scrollTop = 0;
+      await sleepCancellable(80, token);
+      updateScrollPercent();
+      results.push({
+        id: 'scroll',
+        label: 'Auto-Scroll',
+        status: delta > 0 ? 'pass' : 'fail',
+        detail: delta > 0 ? `Scrolled Δ${Math.round(delta)}px and returned` : 'No scrollable overflow',
+      });
+    } else {
+      results.push({ id: 'scroll', label: 'Auto-Scroll', status: 'fail', detail: 'Viewport ref missing' });
+    }
+
+    // 2. Cursor movement + overshoot + bounds check
+    const likeEl = firstPost ? likeRefs.current[firstPost.id] : null;
+    const followEl = firstPost ? followRefs.current[firstPost.id] : null;
+    const cRect = feedRef.current?.getBoundingClientRect();
+    if (likeEl && cRect) {
+      const lRect = likeEl.getBoundingClientRect();
+      const targetPt = {
+        x: lRect.left - cRect.left + lRect.width * 0.5,
+        y: lRect.top - cRect.top + lRect.height * 0.5,
+      };
+      const path = buildHumanCursorPath(
+        cursorPosRef.current,
+        targetPt,
+        config.simulateCursor ? config.cursorCurveIntensity : 0,
+        config.simulateCursor && config.cursorOvershoot,
+        24
+      );
+      const end = path.points[path.points.length - 1];
+      const errPx = Math.hypot(end.x - targetPt.x, end.y - targetPt.y);
+      const moved = await animateCursorTo(targetPt, token, 6);
+      results.push({
+        id: 'cursor',
+        label: 'Cursor Path',
+        status: moved && errPx <= 2 ? 'pass' : 'fail',
+        detail: `${path.points.length} steps · ${path.overshootPoint ? 'overshoot on' : 'direct'} · ${errPx.toFixed(1)}px err`,
+      });
+
+      // 3. Like dry-run highlight & ripple
+      setRipple({ x: targetPt.x, y: targetPt.y, color: '#0F62FE', id: Date.now() });
+      setHighlightedMap({ [firstPost.id]: 'like' });
+      pushLog('like', `[Self-Test] Highlighted Like on @${firstPost.handle}`);
+      await sleepCancellable(180, token);
+      results.push({
+        id: 'like',
+        label: 'Like Action',
+        status: 'pass',
+        detail: `Dry-run highlighted @${firstPost.handle}`,
+      });
+
+      // 4. Follow offset + timing range verification (200 samples)
+      const t0 = performance.now();
+      await sleepCancellable(160, token);
+      if (followEl) {
+        const fPt = getRelativePoint(followEl);
+        if (fPt) {
+          await animateCursorTo(fPt, token, 6);
+          setRipple({ x: fPt.x, y: fPt.y, color: '#0F62FE', id: Date.now() + 1 });
+          setHighlightedMap({ [firstPost.id]: 'follow' });
+          pushLog('follow', `[Self-Test] Highlighted Follow on @${firstPost.handle}`);
+        }
+      }
+      const elapsedMs = Math.round(performance.now() - t0);
+      const lo = Math.min(config.minDelaySec, config.maxDelaySec);
+      const hi = Math.max(config.minDelaySec, config.maxDelaySec);
+      let outOfBounds = 0;
+      let sampleMin = Infinity;
+      let sampleMax = -Infinity;
+      for (let i = 0; i < 200; i++) {
+        const v = sampleDelay(config.minDelaySec, config.maxDelaySec, config.gaussianJitter);
+        if (v < lo - 1e-9 || v > hi + 1e-9) outOfBounds += 1;
+        if (v < sampleMin) sampleMin = v;
+        if (v > sampleMax) sampleMax = v;
+      }
+      results.push({
+        id: 'follow_timing',
+        label: 'Follow & Timings',
+        status: outOfBounds === 0 ? 'pass' : 'fail',
+        detail: `Offset ${elapsedMs}ms · 200 samples in [${sampleMin.toFixed(1)}, ${sampleMax.toFixed(1)}]s`,
+      });
+      await sleepCancellable(220, token);
+      setHighlightedMap({});
+    } else {
+      results.push({ id: 'cursor', label: 'Cursor Path', status: 'fail', detail: 'No visible post to target' });
+      results.push({ id: 'like', label: 'Like Action', status: 'fail', detail: 'Skipped (no target button)' });
+      results.push({ id: 'follow_timing', label: 'Follow & Timings', status: 'fail', detail: 'Skipped (no target button)' });
+    }
+
+    // 5. Hashtag normalization & matching check
+    const normOk = normalizeHashtag(' #Architecture! ') === 'architecture';
+    const sampleTag = normalizeHashtag(activeHashtagFilter || config.targetHashtags[0] || 'architecture');
+    const matchedCount = allPosts.filter(
+      (p) => p.hashtags.includes(sampleTag) || extractHashtagsFromText(p.caption).includes(sampleTag)
+    ).length;
+    const skippedCountSim = allPosts.length - matchedCount;
+    results.push({
+      id: 'hashtag',
+      label: 'Hashtag Filter',
+      status: normOk && allPosts.length > 0 ? 'pass' : 'fail',
+      detail: `#${sampleTag}: ${matchedCount} match / ${skippedCountSim} skip`,
+    });
+
+    setTestResults(results);
+    const passed = results.filter((r) => r.status === 'pass').length;
+    setStatusText(`Self-test complete · ${passed}/${results.length} passed`);
+    pushLog('info', `Self-test finished: ${passed}/${results.length} checks passed`);
+    setTesting(false);
+  }, [
+    activeHashtagFilter,
+    allPosts,
+    animateCursorTo,
+    config.cursorCurveIntensity,
+    config.cursorOvershoot,
+    config.gaussianJitter,
+    config.maxDelaySec,
+    config.minDelaySec,
+    config.simulateCursor,
+    config.targetHashtags,
+    getRelativePoint,
+    posts,
+    pushLog,
+    running,
+    sleepCancellable,
+    testing,
+    updateScrollPercent,
+  ]);
+
   const handleToggleRun = () => {
     if (running) {
       stopSimulation('Paused by user');
@@ -634,6 +849,21 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
       setRunning(true);
       void runSimulationLoop();
     }
+  };
+
+  const applyHashtagSearch = () => {
+    const cleaned = normalizeHashtag(hashtagQuery);
+    if (!cleaned) {
+      setActiveHashtagFilter('');
+      setHashtagQuery('');
+      return;
+    }
+    setActiveHashtagFilter(cleaned);
+    nextIndexRef.current = 0;
+    if (!config.targetHashtags.includes(cleaned)) {
+      onChange({ targetHashtags: [...config.targetHashtags, cleaned], preset: 'custom' });
+    }
+    pushLog('info', `Filtered feed to #${cleaned}`);
   };
 
   const polyline = trailPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
@@ -675,6 +905,15 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
           </div>
           <button
             type="button"
+            onClick={runSelfTest}
+            disabled={running || testing}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F62FE] bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg hover:bg-[#DBEAFE] disabled:opacity-50 transition-colors whitespace-nowrap"
+          >
+            <PlayCircle className="w-3.5 h-3.5" />
+            {testing ? 'Testing…' : 'Run Self-Test'}
+          </button>
+          <button
+            type="button"
             onClick={triggerActionBlock}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#B91C1C] bg-white border border-[#FECACA] rounded-lg hover:bg-[#FEF2F2] transition-colors whitespace-nowrap"
           >
@@ -691,6 +930,48 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
           </button>
         </div>
       </div>
+
+      {/* Live Self-Test Results Strip */}
+      {testResults && (
+        <div className="bg-white border border-[#E4E7EC] rounded-lg p-4">
+          <div className="flex items-center justify-between gap-3 mb-2.5">
+            <div className="text-xs font-semibold text-[#111827]">
+              Diagnostic Self-Test Results ({testResults.filter((r) => r.status === 'pass').length}/{testResults.length} Passed)
+            </div>
+            <button
+              type="button"
+              onClick={() => setTestResults(null)}
+              className="text-xs text-[#6B7280] hover:text-[#111827]"
+            >
+              Dismiss
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            {testResults.map((item) => (
+              <div
+                key={item.id}
+                className={`rounded-md border px-3 py-2 ${
+                  item.status === 'pass'
+                    ? 'bg-[#F0FDF4] border-[#BBF7D0]'
+                    : 'bg-[#FEF2F2] border-[#FECACA]'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  {item.status === 'pass' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[#15803D] shrink-0" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5 text-[#B91C1C] shrink-0" />
+                  )}
+                  <span className={item.status === 'pass' ? 'text-[#15803D]' : 'text-[#B91C1C]'}>
+                    {item.label}
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-[#374151] mt-1">{item.detail}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Offline Account Profile & Import Panel */}
       <OfflineAccountPanel
@@ -788,6 +1069,16 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
                 />
               </label>
 
+              <label className="flex items-center justify-between text-xs text-[#374151] cursor-pointer">
+                <span>Hashtag discovery mode</span>
+                <input
+                  type="checkbox"
+                  checked={config.enableHashtagMode}
+                  onChange={(e) => onChange({ enableHashtagMode: e.target.checked, preset: 'custom' })}
+                  className="accent-[#0F62FE] w-4 h-4"
+                />
+              </label>
+
               <button
                 type="button"
                 onClick={handleToggleRun}
@@ -868,6 +1159,9 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
                 {profile.customQueueHandles.length > 0
                   ? `Your Imported Offline Queue (${profile.customQueueHandles.length} accounts)`
                   : 'Sample Offline Discovery Feed'}
+                {activeHashtagFilter && (
+                  <span className="ml-2 text-xs font-mono font-normal text-[#0F62FE]">#{activeHashtagFilter}</span>
+                )}
               </div>
               <div className="flex items-center gap-3 text-xs text-[#6B7280]">
                 <span className="font-mono tabular-nums">Scroll {scrollPercent}%</span>
@@ -878,6 +1172,73 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
                 >
                   {scrollPercent >= 96 ? 'Scroll to Top' : 'Scroll Step'}
                 </button>
+              </div>
+            </div>
+
+            {/* Hashtag Search & Filter Bar */}
+            <div className="px-5 py-3 bg-[#F9FAFB] border-b border-[#ECEEF2] flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                <div className="relative flex-1 max-w-[220px]">
+                  <Search className="w-3.5 h-3.5 text-[#6B7280] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={hashtagQuery}
+                    onChange={(e) => setHashtagQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        applyHashtagSearch();
+                      }
+                    }}
+                    placeholder="Search #hashtag"
+                    className="w-full h-8 pl-8 pr-2.5 text-xs font-mono bg-white border border-[#D0D5DD] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0F62FE]/25 focus:border-[#0F62FE]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={applyHashtagSearch}
+                  className="h-8 px-2.5 text-xs font-medium text-[#111827] bg-white border border-[#D0D5DD] rounded-md hover:bg-[#F2F4F7] whitespace-nowrap"
+                >
+                  Filter
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveHashtagFilter('');
+                    setHashtagQuery('');
+                    nextIndexRef.current = 0;
+                  }}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md whitespace-nowrap transition-colors ${
+                    !activeHashtagFilter
+                      ? 'bg-[#0F62FE] text-white'
+                      : 'text-[#4B5563] hover:bg-[#ECEEF2]'
+                  }`}
+                >
+                  All ({allPosts.length})
+                </button>
+                {availableHashtags.slice(0, 7).map((tag) => {
+                  const active = activeHashtagFilter === tag;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => {
+                        setActiveHashtagFilter(active ? '' : tag);
+                        setHashtagQuery(active ? '' : `#${tag}`);
+                        nextIndexRef.current = 0;
+                      }}
+                      className={`px-2 py-1 text-[11px] font-mono rounded-md whitespace-nowrap transition-colors ${
+                        active
+                          ? 'bg-[#0F62FE] text-white'
+                          : 'text-[#374151] hover:bg-[#ECEEF2]'
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -908,7 +1269,23 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
                 )}
 
                 <div className="space-y-4 max-w-[540px] mx-auto">
-                  {posts.map((post) => {
+                  {posts.length === 0 ? (
+                    <div className="text-center py-10 px-4 border border-dashed border-[#D0D5DD] rounded-lg bg-[#F9FAFB]">
+                      <div className="text-xs font-medium text-[#374151]">
+                        No posts match <span className="font-mono text-[#0F62FE]">#{activeHashtagFilter}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveHashtagFilter('');
+                          setHashtagQuery('');
+                        }}
+                        className="mt-2 text-xs text-[#0F62FE] hover:underline"
+                      >
+                        Show all posts
+                      </button>
+                    </div>
+                  ) : posts.map((post) => {
                     const alreadyFollowing = profile.followingSet.includes(post.handle.toLowerCase());
                     return (
                       <article
@@ -933,13 +1310,13 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
                           followRefs.current[post.id] = el;
                         }}
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          const exists = followedHandles.includes(post.handle);
                           setFollowedHandles((prev) =>
-                            prev.includes(post.handle)
-                              ? prev.filter((h) => h !== post.handle)
-                              : [...prev, post.handle]
-                          )
-                        }
+                            exists ? prev.filter((h) => h !== post.handle) : [...prev, post.handle]
+                          );
+                          setFollowsCount((n) => Math.max(0, n + (exists ? -1 : 1)));
+                        }}
                         className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                           post.followed || alreadyFollowing
                             ? 'bg-[#F2F4F7] text-[#374151]'
@@ -974,13 +1351,13 @@ export function SimulatorView({ config, onChange }: SimulatorViewProps) {
                             likeRefs.current[post.id] = el;
                           }}
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const exists = likedHandles.includes(post.handle);
                             setLikedHandles((prev) =>
-                              prev.includes(post.handle)
-                                ? prev.filter((h) => h !== post.handle)
-                                : [...prev, post.handle]
-                            )
-                          }
+                              exists ? prev.filter((h) => h !== post.handle) : [...prev, post.handle]
+                            );
+                            setLikesCount((n) => Math.max(0, n + (exists ? -1 : 1)));
+                          }}
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
                             post.liked ? 'text-[#B91C1C] bg-[#FEF2F2]' : 'text-[#374151] hover:bg-[#F2F4F7]'
                           } ${post.highlighted === 'like' ? 'ring-2 ring-dashed ring-[#0F62FE] ring-offset-2' : ''}`}

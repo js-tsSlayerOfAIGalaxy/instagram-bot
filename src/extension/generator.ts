@@ -79,6 +79,8 @@ const DEFAULT_STATS = {
   followsToday: 0,
   skippedToday: 0,
   sessionActions: 0,
+  activeHashtagIndex: 0,
+  postsOnCurrentHashtag: 0,
   lastHourKey: getHourKey(),
   lastDayKey: getDayKey(),
   cooldownUntil: 0,
@@ -241,6 +243,17 @@ async function handleMessage(message) {
     return { ok: true, stats };
   }
 
+  if (message.type === 'SET_HASHTAG_STATE') {
+    if (typeof message.activeHashtagIndex === 'number') {
+      state.stats.activeHashtagIndex = Math.max(0, Math.floor(message.activeHashtagIndex));
+    }
+    if (typeof message.postsOnCurrentHashtag === 'number') {
+      state.stats.postsOnCurrentHashtag = Math.max(0, Math.floor(message.postsOnCurrentHashtag));
+    }
+    await ext.storage.local.set({ stats: state.stats });
+    return { ok: true, stats: state.stats };
+  }
+
   if (message.type === 'RESET_STATS') {
     const reset = {
       ...DEFAULT_STATS,
@@ -314,6 +327,7 @@ function buildContentJs(): string {
 
   let cursorEl = null;
   let visitedArticles = new WeakSet();
+  let visitedPostLinks = new Set();
 
   const BLOCK_PHRASES = [
     'try again later',
@@ -670,7 +684,7 @@ function buildContentJs(): string {
   function extractHandle(article) {
     const link = article.querySelector('header a[href^="/"], a[role="link"][href^="/"]');
     if (!link) return '';
-    const raw = (link.getAttribute('href') || '').replace(/^\//, '').split('/')[0];
+    const raw = (link.getAttribute('href') || '').replace(/^\\//, '').split('/')[0];
     return raw && !['p', 'reel', 'explore', 'stories'].includes(raw) ? raw.toLowerCase() : '';
   }
 
@@ -686,6 +700,51 @@ function buildContentJs(): string {
   function isPrivateProfile(article) {
     const text = (article.innerText || '').toLowerCase();
     return text.includes('this account is private');
+  }
+
+  function normalizeTag(raw) {
+    return String(raw || '')
+      .trim()
+      .replace(/^#+/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '');
+  }
+
+  function getActiveHashtags(cfg) {
+    if (!cfg || !Array.isArray(cfg.targetHashtags)) return [];
+    return Array.from(new Set(cfg.targetHashtags.map(normalizeTag).filter(Boolean)));
+  }
+
+  function captionMatchesHashtag(article, tags) {
+    if (!tags || tags.length === 0) return true;
+    const text = (article.innerText || '').toLowerCase();
+    const links = Array.from(article.querySelectorAll('a[href*="/explore/tags/"]')).map((a) =>
+      normalizeTag((a.getAttribute('href') || '').split('/explore/tags/')[1]?.split('/')[0] || '')
+    );
+    return tags.some((tag) => links.includes(tag) || new RegExp(\`#\${tag}\\\\b\`, 'i').test(text));
+  }
+
+  function getCurrentExploreTag() {
+    const match = window.location.pathname.match(/^\\/explore\\/tags\\/([^/]+)/i);
+    return match ? normalizeTag(decodeURIComponent(match[1])) : '';
+  }
+
+  async function navigateToHashtag(tags, nextIdx, detail) {
+    const safeIdx = nextIdx % tags.length;
+    const nextTag = tags[safeIdx];
+    await ext.runtime.sendMessage({
+      type: 'SET_HASHTAG_STATE',
+      activeHashtagIndex: safeIdx,
+      postsOnCurrentHashtag: 0,
+    }).catch(() => {});
+    await report('status', detail || \`Navigating to #\${nextTag}\`, '', { status: 'running' });
+    window.location.href = \`https://www.instagram.com/explore/tags/\${encodeURIComponent(nextTag)}/\`;
+  }
+
+  function findCloseDialogButton() {
+    const closeSvg = document.querySelector('[role="dialog"] svg[aria-label="Close"]');
+    if (closeSvg) return closeSvg.closest('button, [role="button"]') || closeSvg;
+    return null;
   }
 
   function findLikeButton(article) {
@@ -771,9 +830,77 @@ function buildContentJs(): string {
         continue;
       }
 
-      // 3. Find next unvisited article
-      const articles = Array.from(document.querySelectorAll('article'));
-      const candidate = articles.find((a) => !visitedArticles.has(a));
+      // 3. Hashtag-specific /explore/tags/<tag>/ discovery mode
+      const targetTags = config.enableHashtagMode ? getActiveHashtags(config) : [];
+      const currentTag = getCurrentExploreTag();
+
+      if (config.enableHashtagMode && targetTags.length > 0 && !currentTag && !config.matchHashtagInCaptionOnly) {
+        const idx = (state.stats.activeHashtagIndex || 0) % targetTags.length;
+        await navigateToHashtag(targetTags, idx, \`Opening hashtag #\${targetTags[idx]}\`);
+        break;
+      }
+
+      if (config.enableHashtagMode && targetTags.length > 0 && currentTag) {
+        const maxPerTag = Math.max(1, config.maxPostsPerHashtag || 6);
+        const postsDone = state.stats.postsOnCurrentHashtag || 0;
+        if (postsDone >= maxPerTag) {
+          const nextIdx = ((state.stats.activeHashtagIndex || 0) + 1) % targetTags.length;
+          await navigateToHashtag(
+            targetTags,
+            nextIdx,
+            \`Completed \${postsDone} posts on #\${currentTag} — switching to #\${targetTags[nextIdx]}\`
+          );
+          break;
+        }
+
+        const dialog = document.querySelector('[role="dialog"]');
+        if (!dialog) {
+          const postLinks = Array.from(document.querySelectorAll('a[href*="/p/"], a[href*="/reel/"]'));
+          const nextLink = postLinks.find((a) => {
+            const href = a.getAttribute('href') || '';
+            return href && !visitedPostLinks.has(href);
+          });
+
+          if (!nextLink) {
+            if (!config.enableAutoScroll) {
+              await report('status', \`Waiting for more posts under #\${currentTag}\`, '', { status: 'running' });
+              await sleep(2500, token);
+              continue;
+            }
+            emptyScrollStreak += 1;
+            const limit = Math.max(1, config.maxScrollsWithoutNewPosts || 6);
+            if (emptyScrollStreak > limit) {
+              const nextIdx = ((state.stats.activeHashtagIndex || 0) + 1) % targetTags.length;
+              await navigateToHashtag(
+                targetTags,
+                nextIdx,
+                \`No new posts on #\${currentTag} — rotating to #\${targetTags[nextIdx]}\`
+              );
+              break;
+            }
+            await report('status', \`Scrolling #\${currentTag} (\${emptyScrollStreak}/\${limit})\`, '', { status: 'running' });
+            await autoScrollFeedStep(token);
+            continue;
+          }
+
+          emptyScrollStreak = 0;
+          const href = nextLink.getAttribute('href') || '';
+          visitedPostLinks.add(href);
+          await report('status', \`Opening post on #\${currentTag}\`, '', { status: 'running' });
+          const clicked = await humanClick(nextLink, token, false);
+          if (!clicked) break;
+          await sleep(sampleRange(900, 1800, true), token);
+        }
+      }
+
+      // 4. Find next unvisited article (supports both feed articles and hashtag modal dialog)
+      const activeDialog = document.querySelector('[role="dialog"]');
+      const articles = activeDialog
+        ? Array.from(activeDialog.querySelectorAll('article'))
+        : Array.from(document.querySelectorAll('article'));
+      const candidate =
+        articles.find((a) => !visitedArticles.has(a)) ||
+        (activeDialog && currentTag ? activeDialog : null);
 
       if (!candidate) {
         if (!config.enableAutoScroll) {
@@ -807,9 +934,25 @@ function buildContentJs(): string {
       visitedArticles.add(candidate);
       const handle = extractHandle(candidate) || 'unknown';
 
-      // 4. Filter checks
+      // 5. Filter checks (skip list, verified, private, hashtag caption match)
       if (handle && config.skipHandles.map((h) => h.toLowerCase()).includes(handle)) {
         await report('skip', \`Skipped @\${handle} (skip list)\`, handle);
+        if (currentTag && activeDialog) {
+          const closeBtn = findCloseDialogButton();
+          if (closeBtn) closeBtn.click();
+          else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          await sleep(500, token);
+        }
+        continue;
+      }
+      if (config.enableHashtagMode && targetTags.length > 0 && config.matchHashtagInCaptionOnly && !captionMatchesHashtag(candidate, targetTags)) {
+        await report('skip', \`Skipped @\${handle} (no target hashtag match)\`, handle);
+        if (currentTag && activeDialog) {
+          const closeBtn = findCloseDialogButton();
+          if (closeBtn) closeBtn.click();
+          else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          await sleep(500, token);
+        }
         continue;
       }
       if (config.skipVerified && isVerified(candidate)) {
@@ -884,6 +1027,22 @@ function buildContentJs(): string {
         await idleDriftDuring(breakMin * 60000, token);
         await report('status', 'Resumed after micro-break', '', { status: 'running' });
         continue;
+      }
+
+      // Close hashtag post modal and track rotation counter
+      if (currentTag && targetTags.length > 0) {
+        const closeBtn = findCloseDialogButton();
+        if (closeBtn) {
+          await humanClick(closeBtn, token, false);
+        } else if (document.querySelector('[role="dialog"]')) {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        }
+        const nextPostsCount = (state.stats.postsOnCurrentHashtag || 0) + 1;
+        await ext.runtime.sendMessage({
+          type: 'SET_HASHTAG_STATE',
+          postsOnCurrentHashtag: nextPostsCount,
+        }).catch(() => {});
+        await sleep(sampleRange(650, 1200, true), token);
       }
 
       // 9. Randomized delay between profiles with gentle idle pointer drift
@@ -986,6 +1145,16 @@ function buildPopupHtml(): string {
         <span>Auto-scroll through feed</span>
         <input id="autoscroll-toggle" type="checkbox" />
       </label>
+
+      <label class="toggle-row">
+        <span>Hashtag discovery mode</span>
+        <input id="hashtag-toggle" type="checkbox" />
+      </label>
+
+      <div>
+        <label class="field-label" for="hashtag-input">Target Hashtags (comma-separated)</label>
+        <input id="hashtag-input" type="text" placeholder="architecture, ceramics" class="input mono" />
+      </div>
 
       <button id="toggle-btn" class="primary-btn">Start Discovery</button>
     </section>
@@ -1115,6 +1284,8 @@ const maxDelayInput = document.getElementById('max-delay');
 const dryRunToggle = document.getElementById('dry-run-toggle');
 const cursorToggle = document.getElementById('cursor-toggle');
 const autoscrollToggle = document.getElementById('autoscroll-toggle');
+const hashtagToggle = document.getElementById('hashtag-toggle');
+const hashtagInput = document.getElementById('hashtag-input');
 const toggleBtn = document.getElementById('toggle-btn');
 const statusLabel = document.getElementById('status-label');
 const statusDetail = document.getElementById('status-detail');
@@ -1136,6 +1307,10 @@ function render(state) {
   dryRunToggle.checked = dryRun;
   cursorToggle.checked = Boolean(config.simulateCursor);
   autoscrollToggle.checked = Boolean(config.enableAutoScroll);
+  hashtagToggle.checked = Boolean(config.enableHashtagMode);
+  if (document.activeElement !== hashtagInput) {
+    hashtagInput.value = (config.targetHashtags || []).join(', ');
+  }
 
   statusLabel.textContent = running ? (dryRun ? 'Running (Dry-Run)' : 'Running') : stats.status === 'blocked' ? 'Action Block Pause' : 'Paused';
   statusDetail.textContent = stats.statusMessage || 'Ready on instagram.com';
@@ -1207,6 +1382,20 @@ autoscrollToggle.addEventListener('change', async () => {
   if (next) render(next);
 });
 
+hashtagToggle.addEventListener('change', async () => {
+  const next = await ext.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { enableHashtagMode: hashtagToggle.checked } });
+  if (next) render(next);
+});
+
+hashtagInput.addEventListener('change', async () => {
+  const targetHashtags = hashtagInput.value
+    .split(',')
+    .map((s) => s.trim().replace(/^#+/, '').toLowerCase().replace(/[^a-z0-9_]/g, ''))
+    .filter(Boolean);
+  const next = await ext.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: { targetHashtags } });
+  if (next) render(next);
+});
+
 refresh();
 setInterval(refresh, 1500);
 `;
@@ -1255,6 +1444,18 @@ function buildOptionsHtml(): string {
           <label>Scroll Pause Min (s)<input id="scroll-pause-min" type="number" step="0.2" min="0.4" max="20" /></label>
           <label>Scroll Pause Max (s)<input id="scroll-pause-max" type="number" step="0.2" min="0.6" max="30" /></label>
           <label>Max Empty Scrolls Before Pause<input id="scroll-empty-limit" type="number" min="1" max="30" /></label>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Hashtag Discovery</h2>
+        <div class="checks" style="margin-bottom: 12px;">
+          <label><input id="enable-hashtag" type="checkbox" /> Enable hashtag-specific search, like &amp; follow</label>
+          <label><input id="hashtag-caption-only" type="checkbox" /> Only engage posts whose caption contains a target hashtag</label>
+        </div>
+        <div class="grid-2">
+          <label>Target Hashtags (comma-separated)<input id="target-hashtags" type="text" placeholder="architecture, ceramics" /></label>
+          <label>Max Posts per Hashtag<input id="max-posts-hashtag" type="number" min="1" max="50" /></label>
         </div>
       </section>
 
@@ -1347,6 +1548,10 @@ async function load() {
   byId('scroll-pause-min').value = c.scrollPauseMinSec;
   byId('scroll-pause-max').value = c.scrollPauseMaxSec;
   byId('scroll-empty-limit').value = c.maxScrollsWithoutNewPosts;
+  byId('enable-hashtag').checked = Boolean(c.enableHashtagMode);
+  byId('hashtag-caption-only').checked = Boolean(c.matchHashtagInCaptionOnly);
+  byId('target-hashtags').value = (c.targetHashtags || []).join(', ');
+  byId('max-posts-hashtag').value = c.maxPostsPerHashtag || 6;
   byId('skip-handles').value = (c.skipHandles || []).join(', ');
   byId('custom-like').value = c.customLikeSelector || '';
   byId('custom-follow').value = c.customFollowSelector || '';
@@ -1374,6 +1579,13 @@ byId('save-btn').addEventListener('click', async () => {
     scrollPauseMinSec,
     scrollPauseMaxSec,
     maxScrollsWithoutNewPosts: Math.max(1, Number(byId('scroll-empty-limit').value) || 6),
+    enableHashtagMode: byId('enable-hashtag').checked,
+    matchHashtagInCaptionOnly: byId('hashtag-caption-only').checked,
+    targetHashtags: byId('target-hashtags').value
+      .split(',')
+      .map((s) => s.trim().replace(/^#+/, '').toLowerCase().replace(/[^a-z0-9_]/g, ''))
+      .filter(Boolean),
+    maxPostsPerHashtag: Math.max(1, Number(byId('max-posts-hashtag').value) || 6),
     skipHandles: byId('skip-handles').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
     customLikeSelector: byId('custom-like').value.trim(),
     customFollowSelector: byId('custom-follow').value.trim(),
@@ -1425,6 +1637,7 @@ Paced Instagram discovery helper built for ${meta.label} with customizable rando
 - Daily caps: \`${cfg.maxLikesPerDay} likes/day\`, \`${cfg.maxFollowsPerDay} follows/day\`
 - Curved cursor simulation: \`${cfg.simulateCursor ? 'Enabled' : 'Disabled'}\` (overshoot: \`${cfg.cursorOvershoot ? 'On' : 'Off'}\`, overlay: \`${cfg.showCursorOverlay ? 'Visible' : 'Hidden'}\`)
 - Auto-scroll feed: \`${cfg.enableAutoScroll ? 'Enabled' : 'Disabled'}\` (\`${cfg.scrollStepMinPx}–${cfg.scrollStepMaxPx}px\`, pause \`${cfg.scrollPauseMinSec}–${cfg.scrollPauseMaxSec}s\`)
+- Hashtag discovery: \`${cfg.enableHashtagMode ? 'Enabled' : 'Disabled'}\` (${cfg.targetHashtags.length > 0 ? cfg.targetHashtags.map((t) => `\`#${t}\``).join(', ') : 'none'}, max \`${cfg.maxPostsPerHashtag}\` posts/tag)
 - Dry-run by default: \`${cfg.dryRunByDefault ? 'Yes' : 'No'}\`
 
 ${installSteps}

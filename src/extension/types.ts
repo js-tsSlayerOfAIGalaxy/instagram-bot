@@ -82,6 +82,12 @@ export interface ExtensionConfig {
   skipAlreadyInteracted: boolean;
   skipHandles: string[];
 
+  // Hashtag-specific discovery
+  enableHashtagMode: boolean;
+  targetHashtags: string[];
+  maxPostsPerHashtag: number;
+  matchHashtagInCaptionOnly: boolean;
+
   // Human-like interaction behavior
   simulateCursor: boolean;
   showCursorOverlay: boolean;
@@ -144,6 +150,11 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
   skipVerified: true,
   skipAlreadyInteracted: true,
   skipHandles: ['instagram', 'creators', 'official'],
+
+  enableHashtagMode: false,
+  targetHashtags: ['architecture', 'ceramics', 'filmphotography'],
+  maxPostsPerHashtag: 6,
+  matchHashtagInCaptionOnly: false,
 
   simulateCursor: true,
   showCursorOverlay: true,
@@ -494,3 +505,18 @@ export function formatHour(hour: number): string {
   const h = ((hour % 24) + 24) % 24;
   return `${String(h).padStart(2, '0')}:00`;
 }
+
+export function normalizeHashtag(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^#+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '');
+}
+
+export function extractHashtagsFromText(text: string): string[] {
+  const matches = text.match(/#[a-zA-Z0-9_]+/g);
+  if (!matches) return [];
+  return Array.from(new Set(matches.map(normalizeHashtag).filter(Boolean)));
+}
+

@@ -11,6 +11,7 @@ import {
   buildHumanCursorPath,
   computePacingStats,
   formatHour,
+  normalizeHashtag,
   sampleDelay,
 } from '../extension/types';
 import { DownloadRow } from '../db/downloadDb';
@@ -279,6 +280,7 @@ export function ConfigureView({
 }: ConfigureViewProps) {
   const [sampleSeed, setSampleSeed] = useState(0);
   const [newHandle, setNewHandle] = useState('');
+  const [newHashtag, setNewHashtag] = useState('');
 
   const stats = useMemo(() => computePacingStats(config), [config]);
 
@@ -321,6 +323,20 @@ export function ConfigureView({
 
   const removeHandle = (h: string) => {
     onChange({ skipHandles: config.skipHandles.filter((item) => item !== h), preset: 'custom' });
+  };
+
+  const addHashtag = () => {
+    const cleaned = normalizeHashtag(newHashtag);
+    if (!cleaned || config.targetHashtags.includes(cleaned)) {
+      setNewHashtag('');
+      return;
+    }
+    onChange({ targetHashtags: [...config.targetHashtags, cleaned], preset: 'custom' });
+    setNewHashtag('');
+  };
+
+  const removeHashtag = (tag: string) => {
+    onChange({ targetHashtags: config.targetHashtags.filter((item) => item !== tag), preset: 'custom' });
   };
 
   const riskColor =
@@ -936,6 +952,107 @@ export function ConfigureView({
                   onChange={(pauseOnActionBlock) => onChange({ pauseOnActionBlock, preset: 'custom' })}
                 />
               </div>
+            </div>
+          </section>
+
+          {/* Hashtag-Specific Discovery */}
+          <section className="bg-white border border-[#E4E7EC] rounded-lg p-5 sm:p-6">
+            <div className="mb-3">
+              <h2 className="text-[15px] font-semibold text-[#111827]">Hashtag-Specific Search, Like &amp; Follow</h2>
+              <p className="text-xs text-[#6B7280] mt-0.5">
+                Rotate through Instagram hashtag explore pages or filter home-feed posts by matching captions.
+              </p>
+            </div>
+
+            <div className="divide-y divide-[#ECEEF2]">
+              <ToggleRow
+                label="Enable hashtag discovery mode"
+                description="Opens /explore/tags/<tag>/ pages and engages up to the per-tag limit before rotating"
+                checked={config.enableHashtagMode}
+                onChange={(enableHashtagMode) => onChange({ enableHashtagMode, preset: 'custom' })}
+              />
+              <ToggleRow
+                label="Match hashtags in caption only"
+                description="Stay on the current feed and skip posts without one of your target hashtags"
+                checked={config.matchHashtagInCaptionOnly}
+                onChange={(matchHashtagInCaptionOnly) => onChange({ matchHashtagInCaptionOnly, preset: 'custom' })}
+              />
+            </div>
+
+            <div className="mt-4 pt-4 border-t border-[#ECEEF2] space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <div className="sm:col-span-2">
+                  <label htmlFor="hashtag-input" className="block text-xs font-medium text-[#374151] mb-1.5">
+                    Target Hashtags
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="hashtag-input"
+                      type="text"
+                      value={newHashtag}
+                      onChange={(e) => setNewHashtag(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addHashtag();
+                        }
+                      }}
+                      placeholder="e.g. #architecture or filmphotography"
+                      className="flex-1 h-9 px-3 text-sm font-mono border border-[#D0D5DD] rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-[#0F62FE]/25 focus:border-[#0F62FE]"
+                    />
+                    <button
+                      type="button"
+                      onClick={addHashtag}
+                      className="px-3.5 h-9 text-xs font-medium text-[#111827] bg-white border border-[#D0D5DD] rounded-md hover:bg-[#F9FAFB] transition-colors whitespace-nowrap"
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="max-posts-hashtag" className="block text-xs font-medium text-[#374151] mb-1.5">
+                    Max Posts / Tag
+                  </label>
+                  <input
+                    id="max-posts-hashtag"
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={config.maxPostsPerHashtag}
+                    onChange={(e) =>
+                      onChange({
+                        maxPostsPerHashtag: Math.max(1, Math.min(50, Number(e.target.value) || 1)),
+                        preset: 'custom',
+                      })
+                    }
+                    className="w-full h-9 px-2.5 text-sm font-mono tabular-nums border border-[#D0D5DD] rounded-md"
+                  />
+                </div>
+              </div>
+
+              {config.targetHashtags.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-2">
+                    {config.targetHashtags.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => removeHashtag(tag)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono text-[#0F62FE] bg-[#EFF6FF] border border-[#DBEAFE] rounded-md hover:bg-[#DBEAFE] transition-colors"
+                        title={`Remove #${tag}`}
+                      >
+                        #{tag}
+                        <X className="w-3 h-3 text-[#0F62FE]/70" />
+                      </button>
+                    ))}
+                  </div>
+                  <div className="text-[11.5px] text-[#6B7280] font-mono truncate">
+                    Queue: {config.targetHashtags.map((t) => `/explore/tags/${t}/`).join(' · ')}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-xs text-[#6B7280]">No target hashtags added yet.</div>
+              )}
             </div>
           </section>
 
